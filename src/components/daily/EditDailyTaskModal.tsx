@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase'
 import { DailyTask } from '@/types/dailyTask'
 import { X, Pencil, Clock, Bell } from 'lucide-react'
 import Button from '@/components/ui/Button'
+import TaskDatePicker from './TaskDatePicker'
 
 interface Props {
   task: DailyTask
@@ -18,6 +19,7 @@ export default function EditDailyTaskModal({ task, color, onSave, onClose }: Pro
   const [description,  setDescription]  = useState(task.description || '')
   const [reminderOn,   setReminderOn]   = useState(!!task.reminder_time)
   const [reminderTime, setReminderTime] = useState((task.reminder_time || '08:00').slice(0, 5))
+  const [taskDate,     setTaskDate]     = useState(task.task_date)
   const [loading,      setLoading]      = useState(false)
 
   async function handleSave() {
@@ -28,6 +30,7 @@ export default function EditDailyTaskModal({ task, color, onSave, onClose }: Pro
       title:         title.trim(),
       description:   description.trim() || null,
       reminder_time: reminderOn ? reminderTime : null,
+      task_date:     taskDate,
     }
     const { data } = await supabase
       .from('daily_tasks')
@@ -108,6 +111,12 @@ export default function EditDailyTaskModal({ task, color, onSave, onClose }: Pro
             onFocus={e => e.target.style.borderColor = color}
             onBlur={e => e.target.style.borderColor = 'var(--border)'}
           />
+        </div>
+
+        {/* FECHA — permite pasar una tarea a otro día */}
+        <div>
+          <label style={labelStyle}>FECHA</label>
+          <TaskDatePicker value={taskDate} onChange={setTaskDate} color={color} allowPast />
         </div>
 
         {/* RECORDATORIO */}

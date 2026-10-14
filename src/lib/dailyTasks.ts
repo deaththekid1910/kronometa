@@ -23,3 +23,22 @@ export function formatTaskDate(date: string): string {
     weekday: 'short', day: 'numeric', month: 'short',
   })
 }
+
+// Suma `days` días a una fecha 'YYYY-MM-DD' (en hora local)
+export function addDaysKey(date: string, days: number): string {
+  const d = new Date(date + 'T12:00:00')
+  d.setDate(d.getDate() + days)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+// "Hoy", "Mañana", "Ayer" o la fecha corta ("lun, 20 oct")
+export function relativeTaskDate(date: string): string {
+  const today = localToday()
+  if (date === today) return 'Hoy'
+  if (date === addDaysKey(today, 1)) return 'Mañana'
+  if (date === addDaysKey(today, -1)) return 'Ayer'
+  return formatTaskDate(date)
+}

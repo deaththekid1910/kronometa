@@ -4,17 +4,17 @@ import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase'
 import { useBreakpoint } from '@/hooks/useBreakpoint'
 import { DailyTask } from '@/types/dailyTask'
-import { localToday, formatTaskDate } from '@/lib/dailyTasks'
+import { localToday, formatTaskDate, addDaysKey, relativeTaskDate } from '@/lib/dailyTasks'
 import DailyTaskItem from '@/components/daily/DailyTaskItem'
 import AddDailyTaskModal from '@/components/daily/AddDailyTaskModal'
 import TaskHistory from '@/components/daily/TaskHistory'
+import { Panel, PanelAction } from '@/components/ui/Layout'
 import Button from '@/components/ui/Button'
-import Badge from '@/components/ui/Badge'
-import { ListChecks, Plus, Sun, CheckCircle2, AlertTriangle, History } from 'lucide-react'
+import { ListChecks, Plus, Sun, CheckCircle2, AlertTriangle, History, CalendarDays, ArrowRight } from 'lucide-react'
 
 const ACCENT = '#00F5FF'
 
-type Tab = 'today' | 'overdue' | 'history'
+type Tab = 'today' | 'upcoming' | 'overdue' | 'history'
 const TAB_KEY = 'kronometa.daily.tab'
 
 export default function DailyTasksPage() {
@@ -24,6 +24,7 @@ export default function DailyTasksPage() {
   const [showAdd,    setShowAdd]    = useState(false)
   const [historyTick, setHistoryTick] = useState(0)   // avisa a TaskHistory que recargue
   const [tab,        setTab]        = useState<Tab>('today')
+  const [movingAll,  setMovingAll]  = useState(false)
 
   const today    = localToday()
   const bp       = useBreakpoint()
@@ -33,7 +34,7 @@ export default function DailyTasksPage() {
   useEffect(() => {
     try {
       const saved = localStorage.getItem(TAB_KEY) as Tab | null
-      if (saved === 'today' || saved === 'overdue' || saved === 'history') setTab(saved)
+      if (saved === 'today' || saved === 'upcoming' || saved === 'overdue' || saved === 'history') setTab(saved)
     } catch {}
     loadTasks()
   }, [])
@@ -55,7 +56,7 @@ export default function DailyTasksPage() {
       .from('daily_tasks')
       .select('*')
       .eq('user_id', user.id)
-      .or(`completed_at.is.null,task_date.eq.${today}`)
+      .or(`completed_at.is.null,task_date.gte.${today}`)
       .order('reminder_time', { ascending: true, nullsFirst: false })
       .order('created_at', { ascending: true })
 
@@ -69,6 +70,9 @@ export default function DailyTasksPage() {
   function handleAdd(task: DailyTask) {
     setTasks(prev => [...prev, task])
     setHistoryTick(v => v + 1)
+    // Si se programó para otro día, mostrar dónde quedó
+    if (task.task_date > today) selectTab('upcoming')
+    else if (task.task_date === today && tab !== 'today') selectTab('today')
   }
   function handleComplete(id: string) {
     setTasks(prev => prev.map(t => t.id === id ? { ...t, completed_at: new Date().toISOString() } : t))
@@ -91,7 +95,7 @@ export default function DailyTasksPage() {
   // una tarea vieja): reflejarlos aquí para que suba a HOY/INCOMPLETAS al toque.
   function handleHistoryTaskChanged(task: DailyTask) {
     setTasks(prev => {
-      const belongsInMainList = !task.completed_at || task.task_date === today
+      const belongsInMainList = !task.completed_at || task.task_date >= today
       const exists = prev.some(t => t.id === task.id)
       if (!belongsInMainList) return exists ? prev.filter(t => t.id !== task.id) : prev
       return exists ? prev.map(t => t.id === task.id ? task : t) : [...prev, task]
@@ -105,6 +109,8 @@ export default function DailyTasksPage() {
   const todayPending   = tasks.filter(t => t.task_date === today && !t.completed_at)
   const todayDone      = tasks.filter(t => t.task_date === today && t.completed_at)
   const overdue        = tasks.filter(t => t.task_date < today && !t.completed_at)
+  const upcoming       = tasks.filter(t => t.task_date > today)
+  const upcomingPending = upcoming.filter(t => !t.completed_at)
   // Las atrasadas que se completan hoy desaparecen de "incompletas"; no se muestran aparte.
 
   // Atrasadas agrupadas por día (de la más reciente a la más antigua)
@@ -113,6 +119,29 @@ export default function DailyTasksPage() {
     const last = overdueByDate[overdueByDate.length - 1]
     if (last && last.date === t.task_date) last.items.push(t)
     else overdueByDate.push({ date: t.task_date, items: [t] })
+  }
+
+  // Próximas agrupadas por día (de la más cercana a la más lejana)
+  const upcomingByDate: { date: string; items: DailyTask[] }[] = []
+  for (const t of [...upcoming].sort((a, b) => a.task_date.localeCompare(b.task_date) || Number(!!a.completed_at) - Number(!!b.completed_at))) {
+    const last = upcomingByDate[upcomingByDate.length - 1]
+    if (last && last.date === t.task_date) last.items.push(t)
+    else upcomingByDate.push({ date: t.task_date, items: [t] })
+  }
+
+  // Pasa todas las atrasadas a hoy de una vez (sin escribirlas de nuevo)
+  async function moveAllOverdueToToday() {
+    if (overdue.length === 0 || movingAll) return
+    setMovingAll(true)
+    const supabase = createClient()
+    const ids = overdue.map(t => t.id)
+    const { error } = await supabase.from('daily_tasks').update({ task_date: today }).in('id', ids)
+    if (!error) {
+      setTasks(prev => prev.map(t => ids.includes(t.id) ? { ...t, task_date: today } : t))
+      setHistoryTick(v => v + 1)
+      selectTab('today')
+    }
+    setMovingAll(false)
   }
 
   const totalToday = todayPending.length + todayDone.length
@@ -125,6 +154,7 @@ export default function DailyTasksPage() {
 
   const TABS: { id: Tab; label: string; icon: React.ReactNode; color: string; count?: number }[] = [
     { id: 'today',   label: 'Hoy',         icon: <Sun size={14} />,           color: ACCENT,         count: todayPending.length },
+    { id: 'upcoming', label: 'Próximas',   icon: <CalendarDays size={14} />,  color: 'var(--purple)', count: upcomingPending.length },
     { id: 'overdue', label: 'Incompletas', icon: <AlertTriangle size={14} />, color: 'var(--amber)', count: overdue.length },
     { id: 'history', label: 'Historial',   icon: <History size={14} />,       color: '#FFB800' },
   ]
@@ -268,10 +298,62 @@ export default function DailyTasksPage() {
             )}
           </Panel>
         </div>
+      ) : tab === 'upcoming' ? (
+        /* ── PRÓXIMAS: tareas programadas para días futuros ── */
+        <Panel icon={<CalendarDays size={14} />} title="Próximas" subtitle="Tareas programadas para los próximos días"
+          color="var(--purple)" count={upcomingPending.length} isMobile={isMobile}
+          action={<PanelAction color="#B026FF" onClick={() => setShowAdd(true)}><Plus size={12} /> Programar</PanelAction>}>
+          {upcoming.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '2rem 1rem' }}>
+              <CalendarDays size={30} color="#B026FF" style={{ opacity: 0.4, marginBottom: '10px' }} />
+              <p style={{ color: 'var(--muted)', fontSize: '13px', margin: '0 0 14px', lineHeight: 1.5 }}>
+                No tienes tareas programadas para otros días.<br />Al crear una tarea puedes elegir su fecha.
+              </p>
+              <Button variant="secondary" size="sm" icon={<Plus size={13} />} onClick={() => setShowAdd(true)}
+                style={{ background: '#B026FF12', color: 'var(--purple)', borderColor: '#B026FF30' }}>
+                Programar tarea
+              </Button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+              {upcomingByDate.map(g => (
+                <div key={g.date}>
+                  <div style={{
+                    display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px',
+                    fontSize: '11px', fontWeight: 600, color: 'var(--purple)', letterSpacing: '0.6px',
+                    textTransform: 'uppercase',
+                  }}>
+                    {relativeTaskDate(g.date)}
+                    {relativeTaskDate(g.date) === 'Mañana' && (
+                      <span style={{ fontWeight: 400, color: 'var(--muted)', textTransform: 'capitalize', letterSpacing: 0 }}>
+                        {formatTaskDate(g.date)}
+                      </span>
+                    )}
+                    <span style={{ fontWeight: 400, color: 'var(--muted)', textTransform: 'none', letterSpacing: 0 }}>
+                      · {g.items.length} {g.items.length === 1 ? 'tarea' : 'tareas'}
+                    </span>
+                    <span style={{ flex: 1, height: '1px', background: 'var(--border)' }} />
+                  </div>
+                  <List columns={isDesktop}>
+                    {g.items.map(t => (
+                      <DailyTaskItem key={t.id} task={t} color={t.completed_at ? '#00FF88' : '#B026FF'} {...itemProps} />
+                    ))}
+                  </List>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
       ) : tab === 'overdue' ? (
         /* ── INCOMPLETAS: agrupadas por el día al que pertenecían ── */
-        <Panel icon={<AlertTriangle size={14} />} title="Incompletas" subtitle="De días anteriores · complétalas o elimínalas"
-          color="var(--amber)" count={overdue.length} isMobile={isMobile}>
+        <Panel icon={<AlertTriangle size={14} />} title="Incompletas"
+          subtitle="De días anteriores · complétalas, pásalas a otro día o elimínalas"
+          color="var(--amber)" count={overdue.length} isMobile={isMobile}
+          action={overdue.length > 0 && (
+            <PanelAction color="#FFB800" onClick={moveAllOverdueToToday}>
+              {movingAll ? 'Moviendo...' : <>Pasar todas a hoy <ArrowRight size={12} /></>}
+            </PanelAction>
+          )}>
           {overdue.length === 0 ? (
             <p style={{ textAlign: 'center', color: 'var(--muted)', fontSize: '13px', padding: '2rem 1rem', margin: 0 }}>
               No tienes tareas atrasadas. ¡Bien hecho! ✨
@@ -324,6 +406,7 @@ export default function DailyTasksPage() {
           <AddDailyTaskModal
             userId={userId}
             color={ACCENT}
+            defaultDate={tab === 'upcoming' ? addDaysKey(today, 1) : today}
             onAdd={handleAdd}
             onClose={() => setShowAdd(false)}
           />
@@ -334,37 +417,6 @@ export default function DailyTasksPage() {
 }
 
 // Panel con cabecera propia (ícono, título, contador) para cada sección
-function Panel({ icon, title, subtitle, color, count, isMobile, children }: {
-  icon: React.ReactNode
-  title: string
-  subtitle?: string
-  color: string
-  count: number
-  isMobile: boolean
-  children: React.ReactNode
-}) {
-  return (
-    <section style={{
-      background: 'var(--surface)', border: '1px solid var(--border)',
-      borderRadius: 'var(--radius-lg)', padding: isMobile ? '14px' : '18px', minWidth: 0,
-    }}>
-      <header style={{
-        display: 'flex', alignItems: 'center', gap: '8px',
-        paddingBottom: '12px', marginBottom: '14px', borderBottom: '1px solid var(--border)',
-      }}>
-        <span style={{ color, display: 'flex' }}>{icon}</span>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <h2 style={{ margin: 0, fontSize: '12px', fontWeight: 600, letterSpacing: '0.8px', textTransform: 'uppercase', color }}>
-            {title}
-          </h2>
-          {subtitle && <p style={{ margin: '2px 0 0', fontSize: '11px', color: 'var(--muted)' }}>{subtitle}</p>}
-        </div>
-        <Badge color={color === ACCENT ? 'cyan' : color === 'var(--green)' ? 'green' : 'amber'}>{count}</Badge>
-      </header>
-      {children}
-    </section>
-  )
-}
 
 // Lista de tareas; con `columns` usa dos columnas (PC, paneles anchos)
 function List({ children, columns = false }: { children: React.ReactNode; columns?: boolean }) {

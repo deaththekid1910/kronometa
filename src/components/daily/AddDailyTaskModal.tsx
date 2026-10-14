@@ -6,19 +6,22 @@ import { DailyTask } from '@/types/dailyTask'
 import { localToday, localTimezone } from '@/lib/dailyTasks'
 import { X, ListChecks, Clock, Bell } from 'lucide-react'
 import Button from '@/components/ui/Button'
+import TaskDatePicker from './TaskDatePicker'
 
 interface Props {
   userId: string
   color: string
+  defaultDate?: string            // 'YYYY-MM-DD'; por defecto hoy
   onAdd: (task: DailyTask) => void
   onClose: () => void
 }
 
-export default function AddDailyTaskModal({ userId, color, onAdd, onClose }: Props) {
+export default function AddDailyTaskModal({ userId, color, defaultDate, onAdd, onClose }: Props) {
   const [title,        setTitle]        = useState('')
   const [description,  setDescription]  = useState('')
   const [reminderOn,   setReminderOn]   = useState(false)
   const [reminderTime, setReminderTime] = useState('08:00')
+  const [taskDate,     setTaskDate]     = useState(defaultDate || localToday())
   const [loading,      setLoading]      = useState(false)
 
   async function handleAdd() {
@@ -32,7 +35,7 @@ export default function AddDailyTaskModal({ userId, color, onAdd, onClose }: Pro
         title:         title.trim(),
         description:   description.trim() || null,
         reminder_time: reminderOn ? reminderTime : null,
-        task_date:     localToday(),
+        task_date:     taskDate,
         timezone:      localTimezone(),
       })
       .select()
@@ -76,7 +79,7 @@ export default function AddDailyTaskModal({ userId, color, onAdd, onClose }: Pro
           <div>
             <h2 style={{ fontSize: '15px', fontWeight: 500, margin: 0 }}>Nueva tarea diaria</h2>
             <p style={{ fontSize: '11px', color: 'var(--muted)', margin: '2px 0 0' }}>
-              Para tu lista de hoy
+              Elige para qué día es
             </p>
           </div>
         </div>
@@ -118,6 +121,12 @@ export default function AddDailyTaskModal({ userId, color, onAdd, onClose }: Pro
           />
         </div>
 
+        {/* FECHA */}
+        <div>
+          <label style={labelStyle}>FECHA</label>
+          <TaskDatePicker value={taskDate} onChange={setTaskDate} color={color} />
+        </div>
+
         {/* RECORDATORIO */}
         <div style={{
           background: '#0d1120', border: '1px solid var(--border)',
@@ -130,7 +139,7 @@ export default function AddDailyTaskModal({ userId, color, onAdd, onClose }: Pro
                 Recordatorio con sonido
               </div>
               <div style={{ fontSize: '11px', color: 'var(--muted)' }}>
-                Te avisará hoy a la hora elegida
+                Te avisará ese día a la hora elegida
               </div>
             </div>
             <button

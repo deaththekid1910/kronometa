@@ -3,11 +3,11 @@
 import { useState } from 'react'
 import { DailyTask } from '@/types/dailyTask'
 import { createClient } from '@/lib/supabase'
-import { formatTaskDate } from '@/lib/dailyTasks'
+import { localToday, addDaysKey, relativeTaskDate } from '@/lib/dailyTasks'
 import { playCompleteSound } from '@/lib/notificationSound'
 import { DAILY_TASK_XP } from '@/lib/gamification'
 import { useXPStore } from '@/store/xpStore'
-import { Check, Clock, Pencil, Trash2, RotateCcw, CalendarClock } from 'lucide-react'
+import { Check, Clock, Pencil, Trash2, RotateCcw, CalendarClock, CalendarDays, ArrowRight, X } from 'lucide-react'
 import EditDailyTaskModal from './EditDailyTaskModal'
 import { chip, actionBtn } from '@/components/ui/Layout'
 
@@ -28,6 +28,7 @@ export default function DailyTaskItem({
   const [loading,    setLoading]    = useState(false)
   const [confirmDel, setConfirmDel] = useState(false)
   const [showEdit,   setShowEdit]   = useState(false)
+  const [moving,     setMoving]     = useState(false)    // muestra las opciones para cambiar de fecha
   const { addXP } = useXPStore()
   const done = !!task.completed_at
 
@@ -57,7 +58,27 @@ export default function DailyTaskItem({
     setLoading(false)
   }
 
-  const hasMeta = !!task.reminder_time || done || overdue
+  // Cambia la tarea de día (p. ej. una que no cumpliste ayer → hoy) sin
+  // tener que escribirla otra vez. Conserva título, nota y recordatorio.
+  async function moveTo(date: string) {
+    if (loading || date === task.task_date) { setMoving(false); return }
+    setLoading(true)
+    const supabase = createClient()
+    const { data, error } = await supabase
+      .from('daily_tasks')
+      .update({ task_date: date })
+      .eq('id', task.id)
+      .select()
+      .single()
+    setLoading(false)
+    if (error) return
+    setMoving(false)
+    onUpdate(data ?? { ...task, task_date: date })
+  }
+
+  const today    = localToday()
+  const isFuture = !done && task.task_date > today
+  const hasMeta  = !!task.reminder_time || done || overdue || isFuture
 
   return (
     <>
@@ -127,9 +148,27 @@ export default function DailyTaskItem({
               </span>
             )}
             {overdue && (
-              <span style={chip('#FFB800')}>
-                <CalendarClock size={11} />
-                {formatTaskDate(task.task_date)}
+              <>
+                <span style={chip('#FFB800')}>
+                  <CalendarClock size={11} />
+                  {relativeTaskDate(task.task_date)}
+                </span>
+                {!done && (
+                  <button onClick={() => moveTo(today)} disabled={loading} title="Mover esta tarea a hoy" style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '5px',
+                    padding: '4px 11px', borderRadius: '20px', cursor: 'pointer',
+                    background: '#FFB800', border: 'none', color: '#0A0E1A',
+                    fontSize: '11px', fontWeight: 700, whiteSpace: 'nowrap',
+                  }}>
+                    {loading ? '...' : <>Pasar a hoy <ArrowRight size={11} /></>}
+                  </button>
+                )}
+              </>
+            )}
+            {isFuture && (
+              <span style={{ ...chip('#B026FF'), textTransform: 'capitalize' }}>
+                <CalendarDays size={11} />
+                {relativeTaskDate(task.task_date)}
               </span>
             )}
             {done && (
@@ -167,6 +206,12 @@ export default function DailyTaskItem({
                   <RotateCcw size={13} />
                 </button>
               )}
+              {!done && (
+                <button onClick={() => setMoving(m => !m)} title="Cambiar fecha" aria-label="Cambiar fecha de la tarea"
+                  aria-expanded={moving} style={actionBtn('#B026FF')}>
+                  <CalendarDays size={13} />
+                </button>
+              )}
               <button onClick={() => setShowEdit(true)} title="Editar" aria-label="Editar tarea" style={actionBtn(done ? color : '#00F5FF')}>
                 <Pencil size={13} />
               </button>
@@ -176,6 +221,50 @@ export default function DailyTaskItem({
             </div>
           )}
         </div>
+        {moving && !done && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap',
+            padding: '10px 12px 10px 52px', borderTop: '1px solid var(--border)',
+            background: '#B026FF0A',
+          }}>
+            <span style={{ fontSize: '12px', color: 'var(--text)', fontWeight: 500 }}>Mover a:</span>
+            {[
+              { label: 'Hoy',    date: today },
+              { label: 'Mañana', date: addDaysKey(today, 1) },
+              { label: 'Pasado mañana', date: addDaysKey(today, 2) },
+            ].filter(o => o.date !== task.task_date).map(o => (
+              <button key={o.date} onClick={() => moveTo(o.date)} disabled={loading} style={{
+                padding: '6px 12px', borderRadius: '20px', cursor: 'pointer',
+                background: '#B026FF18', border: '1px solid #B026FF55', color: '#C77DFF',
+                fontSize: '12px', fontWeight: 600,
+              }}>
+                {o.label}
+              </button>
+            ))}
+            <label style={{
+              display: 'inline-flex', alignItems: 'center', gap: '6px',
+              padding: '3px 6px 3px 10px', borderRadius: '20px', cursor: 'pointer',
+              background: '#1a1a2e', border: '1px solid var(--border)',
+            }}>
+              <CalendarDays size={12} color="var(--muted)" />
+              <input
+                type="date" min={today} aria-label="Elegir otra fecha"
+                onChange={e => e.target.value && moveTo(e.target.value)}
+                style={{
+                  background: 'transparent', border: 'none', outline: 'none', color: 'var(--text)',
+                  fontSize: '12px', colorScheme: 'dark', fontFamily: 'var(--font-sans)', cursor: 'pointer',
+                }}
+              />
+            </label>
+            <button onClick={() => setMoving(false)} aria-label="Cancelar" title="Cancelar" style={{
+              marginLeft: 'auto', width: '28px', height: '28px', borderRadius: 'var(--radius-sm)',
+              background: 'transparent', border: '1px solid var(--border)', color: 'var(--muted)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+            }}>
+              <X size={13} />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* MODAL EDITAR */}

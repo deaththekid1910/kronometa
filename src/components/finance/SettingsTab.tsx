@@ -2,9 +2,10 @@
 
 import { useState } from 'react'
 import type { BaseCurrency, FinanceCategory, FinanceSettings, RateSource, RatesPayload, TxKind } from '@/types/finance'
-import { CategoryInput, FIN_ACCENT, FIN_ICONS, RATE_LABELS, fmtRate, parseAmount, rateValue } from '@/lib/finance'
-import Modal, { fieldInput, fieldLabel } from '@/components/savings/Modal'
-import ColorPicker, { firstUnusedColor } from '@/components/ui/ColorPicker'
+import { CategoryInput, FIN_ACCENT, RATE_LABELS, fmtRate, rateValue } from '@/lib/finance'
+import { fieldInput, fieldLabel } from '@/components/savings/Modal'
+import CategoryModal from './CategoryModal'
+import MoneyInput from './MoneyInput'
 import Button from '@/components/ui/Button'
 import { Plus, Pencil, Archive, ArchiveRestore, Tags } from 'lucide-react'
 import { Chip, ErrorBox, IconButton, Segmented, cardStyle } from './ui'
@@ -23,7 +24,7 @@ export default function SettingsTab({ settings, categories, rates, isMobile, onS
   const [base,   setBase]   = useState<BaseCurrency>(settings.base_currency)
   const [src,    setSrc]    = useState<RateSource>(settings.default_rate_source)
   const [label,  setLabel]  = useState(settings.custom_rate_label)
-  const [custom, setCustom] = useState(settings.custom_rate ? String(settings.custom_rate).replace('.', ',') : '')
+  const [custom, setCustom] = useState<number | null>(settings.custom_rate)
   const [msg,    setMsg]    = useState('')
   const [err,    setErr]    = useState('')
   const [saving, setSaving] = useState(false)
@@ -31,8 +32,7 @@ export default function SettingsTab({ settings, categories, rates, isMobile, onS
   const [showArchived, setShowArchived] = useState(false)
 
   async function save() {
-    const value = custom.trim() ? parseAmount(custom) : null
-    if (value !== null && (!Number.isFinite(value) || value <= 0)) { setErr('La tasa personalizada no es válida.'); return }
+    const value = custom && custom > 0 ? custom : null
     if (src === 'custom' && !value) { setErr('Para usar la tasa personalizada por defecto, escribe su valor.'); return }
     setSaving(true)
     const e = await onSaveSettings({ ...settings, base_currency: base, default_rate_source: src, custom_rate: value, custom_rate_label: label.trim() || 'Personalizada' })
@@ -40,7 +40,7 @@ export default function SettingsTab({ settings, categories, rates, isMobile, onS
     if (e) { setErr(e); setMsg('') } else { setErr(''); setMsg('Ajustes guardados') ; setTimeout(() => setMsg(''), 2500) }
   }
 
-  const fillFrom = (s: RateSource) => { const v = rateValue(s, rates, settings); if (v) setCustom(v.toFixed(2).replace('.', ',')) }
+  const fillFrom = (s: RateSource) => { const v = rateValue(s, rates, settings); if (v) setCustom(Math.round(v * 100) / 100) }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -65,7 +65,7 @@ export default function SettingsTab({ settings, categories, rates, isMobile, onS
           </div>
           <div>
             <label style={fieldLabel} htmlFor="fs-custom">VALOR (Bs POR 1 $)</label>
-            <input id="fs-custom" value={custom} onChange={e => setCustom(e.target.value)} inputMode="decimal" placeholder="Ej.: 980,00" style={{ ...fieldInput, fontFamily: 'var(--font-mono)' }} />
+            <MoneyInput id="fs-custom" value={custom} onChange={setCustom} prefix="Bs." />
             <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
               <Chip active={false} color={FIN_ACCENT} onClick={() => fillFrom('bcv_usd')}>Copiar BCV ({fmtRate(rates?.bcv_usd)})</Chip>
               <Chip active={false} color={FIN_ACCENT} onClick={() => fillFrom('binance')}>Copiar Binance ({fmtRate(rates?.binance.avg)})</Chip>
@@ -87,7 +87,12 @@ export default function SettingsTab({ settings, categories, rates, isMobile, onS
           <h3 style={{ margin: 0, fontSize: '12px', letterSpacing: '0.8px', textTransform: 'uppercase', display: 'flex', gap: '8px', alignItems: 'center' }}>
             <Tags size={14} color={FIN_ACCENT} /> Categorías
           </h3>
-          <Chip active={showArchived} color="var(--muted)" onClick={() => setShowArchived(v => !v)}>Ver archivadas</Chip>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <Chip active={showArchived} color="var(--muted)" onClick={() => setShowArchived(v => !v)}>Ver archivadas</Chip>
+            <Button size="sm" icon={<Plus size={13} />} onClick={() => setCatForm({ kind: 'expense' })} style={{ background: FIN_ACCENT, color: '#0A0E1A' }}>
+              Crear categoría
+            </Button>
+          </div>
         </div>
         {(['expense', 'income'] as TxKind[]).map(kind => (
           <div key={kind}>
@@ -118,69 +123,12 @@ export default function SettingsTab({ settings, categories, rates, isMobile, onS
 
       {catForm && (
         <CategoryModal
-          cat={catForm.cat} kind={catForm.kind}
+          cat={catForm.cat} kind={catForm.kind} lockKind={!!catForm.cat}
           usedColors={categories.filter(c => c.kind === catForm.kind && c.id !== catForm.cat?.id).map(c => c.color)}
           onClose={() => setCatForm(null)}
           onSubmit={async v => { const e = await onSaveCategory(v, catForm.cat?.id); if (!e) setCatForm(null); return e }}
         />
       )}
     </div>
-  )
-}
-
-function CategoryModal({ cat, kind, usedColors, onSubmit, onClose }: {
-  cat?: FinanceCategory; kind: TxKind; usedColors: string[]
-  onSubmit: (c: CategoryInput) => Promise<string | null>; onClose: () => void
-}) {
-  const [name,   setName]   = useState(cat?.name ?? '')
-  const [icon,   setIcon]   = useState(cat?.icon ?? (kind === 'income' ? '💼' : '🧾'))
-  const [color,  setColor]  = useState(cat?.color ?? firstUnusedColor(usedColors))
-  const [budget, setBudget] = useState(cat?.monthly_budget ? String(cat.monthly_budget) : '')
-  const [err,    setErr]    = useState('')
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!name.trim()) { setErr('Ponle un nombre.'); return }
-    const b = budget.trim() ? parseAmount(budget) : null
-    if (b !== null && (!Number.isFinite(b) || b <= 0)) { setErr('El presupuesto no es válido.'); return }
-    const r = await onSubmit({ name: name.trim(), kind, icon, color, monthly_budget: kind === 'expense' ? b : null })
-    if (r) setErr(r)
-  }
-
-  return (
-    <Modal title={cat ? 'Editar categoría' : kind === 'income' ? 'Nueva categoría de ingreso' : 'Nueva categoría de gasto'} icon={icon} color={color} onClose={onClose} maxWidth={500}>
-      <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <div>
-          <label style={fieldLabel} htmlFor="cat-name">NOMBRE</label>
-          <input id="cat-name" autoFocus value={name} onChange={e => setName(e.target.value)} maxLength={30} style={fieldInput} />
-        </div>
-        <div>
-          <span style={fieldLabel}>ICONO</span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-            {FIN_ICONS.map(i => (
-              <button key={i} type="button" onClick={() => setIcon(i)} aria-pressed={icon === i} style={{
-                width: '34px', height: '34px', borderRadius: '8px', fontSize: '17px', cursor: 'pointer',
-                background: icon === i ? `${color}22` : 'transparent', border: `1px solid ${icon === i ? color : 'var(--border)'}`,
-              }}>{i}</button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <span style={fieldLabel}>COLOR</span>
-          <ColorPicker value={color} onChange={setColor} usedColors={usedColors} />
-        </div>
-        {kind === 'expense' && (
-          <div>
-            <label style={fieldLabel} htmlFor="cat-budget">PRESUPUESTO MENSUAL EN $ (OPCIONAL)</label>
-            <input id="cat-budget" value={budget} onChange={e => setBudget(e.target.value)} inputMode="decimal" placeholder="Ej.: 150" style={fieldInput} />
-          </div>
-        )}
-        <ErrorBox msg={err} />
-        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-          <Button type="button" variant="ghost" onClick={onClose}>Cancelar</Button>
-          <Button type="submit" style={{ background: color, color: '#0A0E1A' }}>{cat ? 'Guardar' : 'Crear'}</Button>
-        </div>
-      </form>
-    </Modal>
   )
 }

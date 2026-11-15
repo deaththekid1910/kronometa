@@ -2,10 +2,11 @@
 
 import { useState } from 'react'
 import type { Currency, FinanceSettings, RateSource, RatesPayload } from '@/types/finance'
-import { CURRENCY_LIST, RATE_LABELS, defaultSourceFor, fmtCurrency, fmtRate, parseAmount, rateValue } from '@/lib/finance'
+import { CURRENCY_LIST, RATE_LABELS, defaultSourceFor, fmtCurrency, fmtRate, rateValue } from '@/lib/finance'
 import { fieldInput } from '@/components/savings/Modal'
 import { RefreshCw, AlertTriangle, Calculator, Pencil } from 'lucide-react'
 import { cardStyle } from './ui'
+import MoneyInput from './MoneyInput'
 
 interface Props {
   rates: RatesPayload | null
@@ -95,10 +96,10 @@ export default function RatesBar({ rates, settings, loading, error, isMobile, on
 }
 
 function Converter({ rates, settings, isMobile }: { rates: RatesPayload | null; settings: FinanceSettings; isMobile: boolean }) {
-  const [raw, setRaw]       = useState('1')
+  const [raw, setRaw]       = useState<number | null>(1)
   const [from, setFrom]     = useState<Currency>('USD')
   const [source, setSource] = useState<RateSource>(defaultSourceFor('USD', settings))
-  const amount = parseAmount(raw) || 0
+  const amount = raw || 0
 
   const usd = rateValue(source === 'bcv_eur' ? 'bcv_usd' : source, rates, settings)
   const eur = rateValue('bcv_eur', rates, settings)
@@ -114,8 +115,9 @@ function Converter({ rates, settings, isMobile }: { rates: RatesPayload | null; 
   return (
     <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : '1.3fr 1fr 1fr', gap: '8px' }}>
-        <input value={raw} onChange={e => setRaw(e.target.value)} inputMode="decimal" aria-label="Monto a convertir"
-          style={{ ...fieldInput, fontFamily: 'var(--font-mono)', gridColumn: isMobile ? '1 / -1' : undefined }} />
+        <div style={{ gridColumn: isMobile ? '1 / -1' : undefined }}>
+          <MoneyInput value={raw} onChange={setRaw} ariaLabel="Monto a convertir" prefix={CURRENCY_LIST.find(c => c.id === from)?.symbol} />
+        </div>
         <select value={from} onChange={e => { const c = e.target.value as Currency; setFrom(c); if (c !== 'VES') setSource(defaultSourceFor(c, settings)) }}
           aria-label="Moneda de origen" style={fieldInput}>
           {CURRENCY_LIST.filter(c => c.id !== 'USDT').map(c => <option key={c.id} value={c.id}>{c.label}</option>)}

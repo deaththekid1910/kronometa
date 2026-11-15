@@ -41,10 +41,10 @@ export default function ReportsTab({ txs, categories, filters, valueOf, base, sn
   const topExpenses = txs.filter(x => x.kind === 'expense').sort((a, b) => valueOf(b) - valueOf(a)).slice(0, 5)
   const catMap = new Map(categories.map(c => [c.id, c]))
 
-  const methods = PAY_METHODS.map((m, i) => ({
-    key: m.id, label: m.label,
+  const methods = PAY_METHODS.map(m => ({
+    key: m.id, label: `${m.icon} ${m.label}`,
     value: txs.filter(x => x.kind === 'expense' && x.payment_method === m.id).reduce((a, x) => a + valueOf(x), 0),
-    color: ['#00F5FF', '#B026FF', '#00FF88', '#FFB800', '#4D7CFF', '#F0B90B', '#94A3B8'][i],
+    color: m.color,
   })).filter(m => m.value > 0)
 
   if (!txs.length) {

@@ -1,7 +1,33 @@
 export type TxKind     = 'income' | 'expense'
 export type Currency   = 'VES' | 'USD' | 'EUR' | 'USDT'
 export type RateSource = 'bcv_usd' | 'bcv_eur' | 'binance' | 'custom'
-export type PayMethod  = 'efectivo' | 'pago_movil' | 'transferencia' | 'zelle' | 'binance' | 'tarjeta' | 'otro'
+export type PayMethod  =
+  | 'efectivo_bs' | 'efectivo_usd' | 'pago_movil' | 'transferencia' | 'tarjeta'
+  | 'zinli' | 'wally' | 'airtm' | 'zelle' | 'binance' | 'otro'
+
+export interface BankAccount {
+  id: string
+  user_id: string
+  name: string
+  bank: string
+  currency: 'VES' | 'USD'
+  initial_balance: number
+  color: string
+  is_default: boolean
+  archived: boolean
+  created_at: string
+}
+
+export interface BankAdjustment {
+  id: string
+  user_id: string
+  account_id: string
+  kind: 'in' | 'out'
+  amount: number
+  note: string | null
+  date: string
+  created_at: string
+}
 export type BaseCurrency = 'USD' | 'VES'
 
 // Lo que devuelve /api/rates (Bs por 1 unidad)
@@ -51,6 +77,7 @@ export interface FinanceTransaction {
   date: string                      // 'YYYY-MM-DD'
   payment_method: PayMethod
   savings_goal_id: string | null
+  bank_account_id: string | null
   created_at: string
 }
 

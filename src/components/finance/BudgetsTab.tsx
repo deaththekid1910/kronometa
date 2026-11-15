@@ -2,9 +2,9 @@
 
 import { useState } from 'react'
 import type { FinanceCategory, FinanceTransaction } from '@/types/finance'
-import { EXPENSE_COLOR, FIN_ACCENT, fmtCurrency, monthKey, monthSpendByCategory, parseAmount } from '@/lib/finance'
+import { EXPENSE_COLOR, FIN_ACCENT, fmtCurrency, monthKey, monthSpendByCategory } from '@/lib/finance'
 import { localDateKey } from '@/lib/dates'
-import { fieldInput } from '@/components/savings/Modal'
+import MoneyInput from './MoneyInput'
 import { Pencil, Check, X } from 'lucide-react'
 import { IconButton, cardStyle } from './ui'
 
@@ -67,14 +67,13 @@ export default function BudgetsTab({ categories, txs, isMobile, onSetBudget }: P
 
 function BudgetCard({ cat, spent, onSave }: { cat: FinanceCategory; spent: number; onSave: (b: number | null) => Promise<string | null> }) {
   const [editing, setEditing] = useState(false)
-  const [raw, setRaw] = useState(cat.monthly_budget ? String(cat.monthly_budget) : '')
+  const [raw, setRaw] = useState<number | null>(cat.monthly_budget)
   const [err, setErr] = useState('')
   const budget = cat.monthly_budget
   const pct = budget ? Math.round((spent / budget) * 100) : 0
 
   async function save() {
-    const v = raw.trim() ? parseAmount(raw) : null
-    if (v !== null && (!Number.isFinite(v) || v <= 0)) { setErr('Monto no válido'); return }
+    const v = raw && raw > 0 ? raw : null
     const e = await onSave(v)
     if (e) setErr(e)
     else { setErr(''); setEditing(false) }
@@ -95,9 +94,10 @@ function BudgetCard({ cat, spent, onSave }: { cat: FinanceCategory; spent: numbe
         </div>
         {editing ? (
           <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-            <input autoFocus value={raw} onChange={e => setRaw(e.target.value)} inputMode="decimal" placeholder="$ límite"
-              onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEditing(false) }}
-              aria-label={`Límite mensual de ${cat.name}`} style={{ ...fieldInput, width: '90px', padding: '6px 8px', fontSize: '12px' }} />
+            <div style={{ width: '120px' }}>
+              <MoneyInput autoFocus value={raw} onChange={setRaw} prefix="$" ariaLabel={`Límite mensual de ${cat.name}`}
+                style={{ padding: '6px 8px 6px 28px', fontSize: '12px' }} />
+            </div>
             <IconButton title="Guardar" color={FIN_ACCENT} onClick={save}><Check size={13} /></IconButton>
             <IconButton title="Cancelar" onClick={() => setEditing(false)}><X size={13} /></IconButton>
           </div>

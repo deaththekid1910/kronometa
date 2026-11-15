@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 
 interface Props {
@@ -13,13 +13,25 @@ interface Props {
   maxWidth?: number
 }
 
+const openStack: object[] = []
+
 // Ventana modal del Almacén: fondo oscuro, Esc o clic fuera para cerrar
 export default function Modal({ title, subtitle, icon, color = 'var(--green)', onClose, children, maxWidth = 440 }: Props) {
+  const closeRef = useRef(onClose)
+  useEffect(() => { closeRef.current = onClose }, [onClose])
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    // Con ventanas apiladas, Esc cierra solo la de arriba
+    const token = {}
+    openStack.push(token)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && openStack[openStack.length - 1] === token) closeRef.current() }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      const i = openStack.indexOf(token)
+      if (i >= 0) openStack.splice(i, 1)
+    }
+  }, [])
 
   return (
     <div

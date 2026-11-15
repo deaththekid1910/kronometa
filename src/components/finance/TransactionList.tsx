@@ -1,8 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import type { BaseCurrency, FinanceCategory, FinanceTransaction } from '@/types/finance'
-import { EXPENSE_COLOR, INCOME_COLOR, PAY_METHODS, RATE_LABELS, ValueOf, fmtCurrency, fmtRate } from '@/lib/finance'
+import type { BankAccount, BaseCurrency, FinanceCategory, FinanceTransaction } from '@/types/finance'
+import { EXPENSE_COLOR, INCOME_COLOR, PAY_METHODS, RATE_LABELS, ValueOf, fmtCurrency, fmtRate, methodLabel } from '@/lib/finance'
 import { localDateKey, daysAgoKey } from '@/lib/dates'
 import { Pencil, Trash2, Copy, PiggyBank } from 'lucide-react'
 import { IconButton } from './ui'
@@ -10,6 +10,7 @@ import { IconButton } from './ui'
 interface Props {
   txs: FinanceTransaction[]
   categories: FinanceCategory[]
+  banks?: BankAccount[]
   valueOf: ValueOf
   base: BaseCurrency
   isMobile: boolean
@@ -27,10 +28,11 @@ function dayLabel(date: string) {
 }
 
 // Movimientos agrupados por día, con el neto de cada día
-export default function TransactionList({ txs, categories, valueOf, base, isMobile, limit, onEdit, onDuplicate, onDelete }: Props) {
+export default function TransactionList({ txs, categories, banks = [], valueOf, base, isMobile, limit, onEdit, onDuplicate, onDelete }: Props) {
   const [shown, setShown] = useState(limit ?? 60)
   const [confirm, setConfirm] = useState<string | null>(null)
   const catMap = new Map(categories.map(c => [c.id, c]))
+  const bankMap = new Map(banks.map(b => [b.id, b]))
   const visible = txs.slice(0, shown)
 
   const groups: { date: string; items: FinanceTransaction[]; net: number }[] = []
@@ -63,7 +65,9 @@ export default function TransactionList({ txs, categories, valueOf, base, isMobi
             {g.items.map(t => {
               const c = t.category_id ? catMap.get(t.category_id) : undefined
               const color = t.kind === 'income' ? INCOME_COLOR : EXPENSE_COLOR
-              const method = PAY_METHODS.find(m => m.id === t.payment_method)?.label
+              const pm = PAY_METHODS.find(m => m.id === t.payment_method)
+              const method = `${pm?.icon ?? ''} ${methodLabel(t.payment_method)}`.trim()
+              const bank = t.bank_account_id ? bankMap.get(t.bank_account_id) : undefined
               const sameAsBase = (base === 'USD' && t.currency === 'USD') || (base === 'VES' && t.currency === 'VES')
               return (
                 <div key={t.id} style={{
@@ -82,7 +86,8 @@ export default function TransactionList({ txs, categories, valueOf, base, isMobi
                     <div style={{ fontSize: '11px', color: 'var(--muted)', display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
                       {t.description && c && <span>{c.name}</span>}
                       <span>{method}</span>
-                      {t.currency !== 'VES' && <span>· {RATE_LABELS[t.rate_source]} {fmtRate(t.rate)}</span>}
+                      {bank && <span>· 🏦 {bank.name}</span>}
+                      <span title="Tasa congelada al registrar">· 🔒 {RATE_LABELS[t.rate_source]} {fmtRate(t.currency === 'VES' ? t.usd_rate : t.rate)}</span>
                       {t.savings_goal_id && <span title="Abonado a una meta del Almacén" style={{ display: 'inline-flex', color: '#F0B90B' }}><PiggyBank size={12} /></span>}
                     </div>
                   </div>

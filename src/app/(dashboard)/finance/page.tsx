@@ -10,10 +10,11 @@ import {
   FinanceData, CategoryInput, loadFinance, createTransaction, updateTransaction, deleteTransaction,
   createCategory, updateCategory, saveSettings, saveSnapshot, applyFilters, valueGetter, totals, financeAlerts,
   emptyFilters, monthRange, rateValue, usdSource, fmtCurrency, round2, FIN_ACCENT, INCOME_COLOR, EXPENSE_COLOR,
+  BankInput, saveBank, archiveBank, addAdjustment, deleteAdjustment, normBank, RANGE_PRESETS, presetRange, methodLabel,
 } from '@/lib/finance'
 import { loadSavings, addContribution, adjustBalance, updateSavingsGoal, SAVINGS_GOAL_XP } from '@/lib/savings'
 import { localDateKey } from '@/lib/dates'
-import type { FinanceCategory, FinanceFilters, FinanceSettings, FinanceTransaction, RatesPayload, TxKind } from '@/types/finance'
+import type { BankAccount, BankAdjustment, FinanceCategory, FinanceFilters, FinanceSettings, FinanceTransaction, RatesPayload, TxKind } from '@/types/finance'
 import type { SavingsGoalWithProgress } from '@/types/savings'
 import Button from '@/components/ui/Button'
 import { KpiGrid, ReportPanel } from '@/components/reports/ReportBlocks'
@@ -25,12 +26,13 @@ import AlertsPanel from '@/components/finance/AlertsPanel'
 import BudgetsTab from '@/components/finance/BudgetsTab'
 import ReportsTab from '@/components/finance/ReportsTab'
 import SettingsTab from '@/components/finance/SettingsTab'
+import BankTab from '@/components/finance/BankTab'
 import { cardStyle } from '@/components/finance/ui'
 import {
-  Landmark, Plus, Minus, LayoutGrid, List, BarChart2, Wallet, Settings2, Database, Bell, Clock,
+  Landmark, Plus, Minus, LayoutGrid, List, BarChart2, Wallet, Settings2, Database, Bell, Clock, Building2, FileSpreadsheet, FileText,
 } from 'lucide-react'
 
-type Tab = 'summary' | 'movements' | 'reports' | 'budgets' | 'settings'
+type Tab = 'summary' | 'movements' | 'reports' | 'bank' | 'budgets' | 'settings'
 const TAB_KEY = 'kronometa.finance.tab'
 
 type TxModal = { kind: TxKind; tx?: FinanceTransaction; copyOf?: FinanceTransaction }
@@ -43,7 +45,7 @@ export default function FinancePage() {
   const [loading, setLoading] = useState(true)
   const [tab,     setTab]     = useState<Tab>('summary')
   const [filters, setFilters] = useState<FinanceFilters>(emptyFilters)
-  const [atToday, setAtToday] = useState(false)
+  const [exporting, setExporting] = useState<'' | 'xlsx' | 'pdf'>('')
   const [modal,   setModal]   = useState<TxModal | null>(null)
   const [notice,  setNotice]  = useState('')
 
@@ -73,7 +75,7 @@ export default function FinancePage() {
     try {
       const saved = localStorage.getItem(TAB_KEY) as Tab | null
       // eslint-disable-next-line react-hooks/set-state-in-effect -- pestaña guardada
-      if (saved && ['summary', 'movements', 'reports', 'budgets', 'settings'].includes(saved)) setTab(saved)
+      if (saved && ['summary', 'movements', 'reports', 'bank', 'budgets', 'settings'].includes(saved)) setTab(saved)
     } catch {}
     (async () => {
       const { data: { user } } = await createClient().auth.getUser()
@@ -105,7 +107,8 @@ export default function FinancePage() {
   const txs        = useMemo(() => data?.transactions ?? [], [data])
   const base       = settings?.base_currency ?? 'USD'
   const todayUsd   = settings ? rateValue(usdSource(settings), rates, settings) : null
-  const valueOf    = useMemo(() => valueGetter(base, atToday, todayUsd), [base, atToday, todayUsd])
+  // Siempre a la tasa congelada de cada movimiento: los reportes muestran los montos exactos
+  const valueOf    = useMemo(() => valueGetter(base, false, todayUsd), [base, todayUsd])
 
   const filtered = useMemo(() => applyFilters(txs, filters, valueOf), [txs, filters, valueOf])
   const month    = useMemo(() => { const r = monthRange(0); return txs.filter(t => t.date >= r.from && t.date <= r.to) }, [txs])
@@ -179,6 +182,81 @@ export default function FinancePage() {
     setData(d => d && ({ ...d, categories: d.categories.some(x => x.id === cat.id) ? d.categories.map(x => (x.id === cat.id ? cat : x)) : [...d.categories, cat] }))
   }
 
+  async function handleCreateCategoryInline(c: CategoryInput): Promise<FinanceCategory | string> {
+    const { data: saved, error } = await createCategory(userId, c)
+    if (error || !saved) return 'No se pudo crear la categoría.'
+    replaceCategory(saved as FinanceCategory)
+    return saved as FinanceCategory
+  }
+
+  async function handleSaveBank(b: BankInput, id?: string): Promise<string | null> {
+    const { data: saved, error } = await saveBank(userId, b, id)
+    if (error || !saved) return 'No se pudo guardar la cuenta. ¿Ejecutaste supabase/finance_v2.sql?'
+    const bank = normBank(saved as BankAccount)
+    setData(d => d && ({
+      ...d,
+      banks: (d.banks.some(x => x.id === bank.id) ? d.banks.map(x => (x.id === bank.id ? bank : x)) : [...d.banks, bank])
+        .map(x => (bank.is_default && x.id !== bank.id ? { ...x, is_default: false } : x)),
+    }))
+    flash(id ? 'Cuenta actualizada' : 'Banco agregado')
+    return null
+  }
+
+  async function handleArchiveBank(b: BankAccount) {
+    const { data: saved } = await archiveBank(b.id, !b.archived)
+    if (saved) setData(d => d && ({ ...d, banks: d.banks.map(x => (x.id === b.id ? normBank(saved as BankAccount) : x)) }))
+  }
+
+  async function handleAddAdjustment(a: Pick<BankAdjustment, 'account_id' | 'kind' | 'amount' | 'note' | 'date'>): Promise<string | null> {
+    const { data: saved, error } = await addAdjustment(userId, a)
+    if (error || !saved) return 'No se pudo registrar el ajuste.'
+    const adj = { ...(saved as BankAdjustment), amount: Number((saved as BankAdjustment).amount) }
+    setData(d => d && ({ ...d, adjustments: [adj, ...d.adjustments] }))
+    flash(a.kind === 'in' ? 'Entrada registrada en el banco' : 'Salida registrada en el banco')
+    return null
+  }
+
+  async function handleDeleteAdjustment(a: BankAdjustment) {
+    const { error } = await deleteAdjustment(a.id)
+    if (error) { flash('No se pudo borrar el ajuste.'); return }
+    setData(d => d && ({ ...d, adjustments: d.adjustments.filter(x => x.id !== a.id) }))
+  }
+
+  // Descripción del período y de los filtros para los reportes descargables
+  function exportLabels() {
+    const preset = RANGE_PRESETS.find(p => { const r = presetRange(p.id); return r.from === filters.from && r.to === filters.to })
+    const fd = (d: string) => { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString('es-VE', { day: 'numeric', month: 'short', year: 'numeric' }) }
+    const period = preset && preset.id !== 'all' ? `${preset.label} (${fd(filters.from)} al ${fd(filters.to)})`
+      : filters.from || filters.to ? `${filters.from ? fd(filters.from) : 'Inicio'} al ${filters.to ? fd(filters.to) : 'hoy'}` : 'Todo el historial'
+    const parts: string[] = []
+    if (filters.kind !== 'all') parts.push(filters.kind === 'income' ? 'Solo ingresos' : 'Solo gastos')
+    if (filters.categories.length) parts.push(`${filters.categories.length} categoría(s)`)
+    if (filters.currency !== 'all') parts.push(`Moneda ${filters.currency}`)
+    if (filters.method !== 'all') parts.push(methodLabel(filters.method))
+    if (filters.search) parts.push(`"${filters.search}"`)
+    parts.push(`Montos en ${base === 'USD' ? 'dólares' : 'bolívares'} a tasa congelada`)
+    return { periodLabel: period, filtersLabel: parts.join(' · ') }
+  }
+
+  async function handleExport(kind: 'xlsx' | 'pdf') {
+    if (!data || !settings) return
+    setExporting(kind)
+    try {
+      const mod = await import('@/lib/financeExport')
+      const input = {
+        txs: filtered, allTxs: txs, categories, banks: data.banks, adjustments: data.adjustments,
+        valueOf, base, rates, customLabel: settings.custom_rate_label, ...exportLabels(),
+      }
+      await (kind === 'xlsx' ? mod.exportExcel(input) : mod.exportPdf(input))
+      flash(kind === 'xlsx' ? 'Excel descargado' : 'PDF descargado')
+    } catch (e) {
+      console.error('[Finanzas] exportar', e)
+      flash('No se pudo generar el archivo. Inténtalo de nuevo.')
+    } finally {
+      setExporting('')
+    }
+  }
+
   async function handleSaveCategory(c: CategoryInput, id?: string): Promise<string | null> {
     const { data: saved, error } = id ? await updateCategory(id, c) : await createCategory(userId, c)
     if (error || !saved) return 'No se pudo guardar la categoría.'
@@ -204,6 +282,7 @@ export default function FinancePage() {
     { id: 'summary',   label: 'Resumen',      icon: <LayoutGrid size={14} /> },
     { id: 'movements', label: 'Movimientos',  icon: <List size={14} />, count: filtered.length },
     { id: 'reports',   label: 'Reportes',     icon: <BarChart2 size={14} /> },
+    { id: 'bank',      label: 'Banco',        icon: <Building2 size={14} /> },
     { id: 'budgets',   label: 'Presupuestos', icon: <Wallet size={14} />, count: alerts.filter(a => a.id.startsWith('budget')).length },
     { id: 'settings',  label: 'Ajustes',      icon: <Settings2 size={14} /> },
   ]
@@ -259,6 +338,14 @@ export default function FinancePage() {
         </section>
       ) : (
         <>
+          {data.missingV2 && (
+            <section style={{ ...cardStyle(isMobile), display: 'flex', gap: '12px', alignItems: 'flex-start', borderColor: '#FFB80055' }}>
+              <Database size={20} color="var(--amber)" style={{ flexShrink: 0 }} />
+              <div style={{ fontSize: '13px', lineHeight: 1.5 }}>
+                <strong>Falta actualizar la base de datos.</strong> Ejecuta <code>supabase/finance_v2.sql</code> en el editor SQL de Supabase para registrar con los nuevos medios de pago y usar el Banco. Luego recarga la página.
+              </div>
+            </section>
+          )}
           <nav role="tablist" style={{
             display: 'flex', gap: '6px', overflowX: 'auto', padding: '4px',
             background: 'var(--surface)', border: '1px solid var(--border)',
@@ -295,12 +382,19 @@ export default function FinancePage() {
           {(tab === 'movements' || tab === 'reports') && (
             <>
               <FinanceFiltersBar filters={filters} onChange={setFilters} categories={categories} isMobile={isMobile} baseSymbol={base === 'USD' ? '$' : 'Bs'} />
-              {base === 'VES' && (
-                <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '12px', color: 'var(--muted)', cursor: 'pointer', marginTop: '-6px' }}>
-                  <input type="checkbox" checked={atToday} onChange={e => setAtToday(e.target.checked)} />
-                  Calcular los bolívares a la tasa de hoy (en vez de la tasa del día de cada movimiento)
-                </label>
-              )}
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: '-4px' }}>
+                <span style={{ fontSize: '11px', color: 'var(--muted)', alignSelf: 'center', marginRight: 'auto' }}>
+                  Descarga lo que ves con los filtros actuales
+                </span>
+                <Button size="sm" variant="ghost" icon={<FileSpreadsheet size={13} />} disabled={!!exporting || !filtered.length}
+                  onClick={() => handleExport('xlsx')} style={{ color: '#00FF88', borderColor: '#00FF8855' }}>
+                  {exporting === 'xlsx' ? 'Generando…' : 'Descargar Excel'}
+                </Button>
+                <Button size="sm" variant="ghost" icon={<FileText size={13} />} disabled={!!exporting || !filtered.length}
+                  onClick={() => handleExport('pdf')} style={{ color: '#FF3860', borderColor: '#FF386055' }}>
+                  {exporting === 'pdf' ? 'Generando…' : 'Descargar PDF'}
+                </Button>
+              </div>
             </>
           )}
 
@@ -326,7 +420,7 @@ export default function FinancePage() {
                 <ReportPanel title="Últimos movimientos" icon={<Clock size={14} />} color={FIN_ACCENT} isMobile={isMobile}>
                   {txs.length ? (
                     <>
-                      <TransactionList txs={txs.slice(0, 8)} limit={8} categories={categories} valueOf={valueOf} base={base} isMobile={isMobile}
+                      <TransactionList txs={txs.slice(0, 8)} limit={8} categories={categories} banks={data.banks} valueOf={valueOf} base={base} isMobile={isMobile}
                         onEdit={t => setModal({ kind: t.kind, tx: t })} />
                       <button type="button" onClick={() => selectTab('movements')} style={{
                         marginTop: '10px', width: '100%', padding: '8px', borderRadius: 'var(--radius-sm)', cursor: 'pointer',
@@ -356,7 +450,7 @@ export default function FinancePage() {
                   </div>
                 )
               })()}
-              <TransactionList txs={filtered} categories={categories} valueOf={valueOf} base={base} isMobile={isMobile}
+              <TransactionList txs={filtered} categories={categories} banks={data.banks} valueOf={valueOf} base={base} isMobile={isMobile}
                 onEdit={t => setModal({ kind: t.kind, tx: t })}
                 onDuplicate={t => setModal({ kind: t.kind, copyOf: t })}
                 onDelete={handleDelete} />
@@ -365,6 +459,13 @@ export default function FinancePage() {
 
           {tab === 'reports' && (
             <ReportsTab txs={filtered} categories={categories} filters={filters} valueOf={valueOf} base={base} snapshots={data.snapshots} isMobile={isMobile} />
+          )}
+
+          {tab === 'bank' && (
+            <BankTab banks={data.banks} adjustments={data.adjustments} txs={txs} categories={categories} rates={rates}
+              settings={data.settings} isMobile={isMobile} missingV2={data.missingV2}
+              onSaveBank={handleSaveBank} onArchiveBank={handleArchiveBank}
+              onAddAdjustment={handleAddAdjustment} onDeleteAdjustment={handleDeleteAdjustment} />
           )}
 
           {tab === 'budgets' && (
@@ -381,8 +482,8 @@ export default function FinancePage() {
       {modal && settings && (
         <TransactionModal
           initialKind={modal.kind} tx={modal.tx} copyOf={modal.copyOf}
-          categories={categories} rates={rates} settings={settings} savingsGoals={goals}
-          onSubmit={handleSubmitTx} onClose={() => setModal(null)}
+          categories={categories} banks={data?.banks ?? []} rates={rates} settings={settings} savingsGoals={goals}
+          onSubmit={handleSubmitTx} onCreateCategory={handleCreateCategoryInline} onClose={() => setModal(null)}
         />
       )}
 

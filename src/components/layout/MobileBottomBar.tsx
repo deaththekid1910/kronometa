@@ -2,10 +2,11 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { LayoutDashboard, Target, Repeat2, Globe, ListChecks } from 'lucide-react'
+import { LayoutDashboard, Target, Repeat2, Globe, ListChecks, Landmark } from 'lucide-react'
 
 const links = [
   { href: '/dashboard',    icon: LayoutDashboard, label: 'Inicio' },
+  { href: '/finance',      icon: Landmark,        label: 'Finanzas' },
   { href: '/daily',        icon: ListChecks,      label: 'Diarias' },
   { href: '/goals',        icon: Target,          label: 'Metas' },
   { href: '/habits',       icon: Repeat2,         label: 'Hábitos' },

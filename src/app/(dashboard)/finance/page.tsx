@@ -10,7 +10,7 @@ import {
   FinanceData, CategoryInput, loadFinance, createTransaction, updateTransaction, deleteTransaction,
   createCategory, updateCategory, saveSettings, saveSnapshot, applyFilters, valueGetter, totals, financeAlerts,
   emptyFilters, monthRange, rateValue, usdSource, fmtCurrency, round2, FIN_ACCENT, INCOME_COLOR, EXPENSE_COLOR,
-  BankInput, saveBank, archiveBank, addAdjustment, deleteAdjustment, normBank, RANGE_PRESETS, presetRange, methodLabel,
+  BankInput, saveBank, archiveBank, addAdjustment, deleteAdjustment, normBank, linkTransactions, RANGE_PRESETS, presetRange, methodLabel,
 } from '@/lib/finance'
 import { loadSavings, addContribution, adjustBalance, updateSavingsGoal, SAVINGS_GOAL_XP } from '@/lib/savings'
 import { localDateKey } from '@/lib/dates'
@@ -191,7 +191,7 @@ export default function FinancePage() {
 
   async function handleSaveBank(b: BankInput, id?: string): Promise<string | null> {
     const { data: saved, error } = await saveBank(userId, b, id)
-    if (error || !saved) return 'No se pudo guardar la cuenta. ¿Ejecutaste supabase/finance_v2.sql?'
+    if (error || !saved) return 'No se pudo guardar la cuenta. ¿Ejecutaste supabase/finance_v3.sql?'
     const bank = normBank(saved as BankAccount)
     setData(d => d && ({
       ...d,
@@ -214,6 +214,14 @@ export default function FinancePage() {
     setData(d => d && ({ ...d, adjustments: [adj, ...d.adjustments] }))
     flash(a.kind === 'in' ? 'Entrada registrada en el banco' : 'Salida registrada en el banco')
     return null
+  }
+
+  async function handleLinkTransactions(ids: string[], acc: BankAccount) {
+    const { error } = await linkTransactions(ids, acc.id)
+    if (error) { flash('No se pudieron vincular los movimientos.'); return }
+    const set = new Set(ids)
+    setData(d => d && ({ ...d, transactions: d.transactions.map(x => (set.has(x.id) ? { ...x, bank_account_id: acc.id } : x)) }))
+    flash(`${ids.length} movimiento(s) vinculados a ${acc.name}`)
   }
 
   async function handleDeleteAdjustment(a: BankAdjustment) {
@@ -282,7 +290,7 @@ export default function FinancePage() {
     { id: 'summary',   label: 'Resumen',      icon: <LayoutGrid size={14} /> },
     { id: 'movements', label: 'Movimientos',  icon: <List size={14} />, count: filtered.length },
     { id: 'reports',   label: 'Reportes',     icon: <BarChart2 size={14} /> },
-    { id: 'bank',      label: 'Banco',        icon: <Building2 size={14} /> },
+    { id: 'bank',      label: 'Cuentas',      icon: <Building2 size={14} /> },
     { id: 'budgets',   label: 'Presupuestos', icon: <Wallet size={14} />, count: alerts.filter(a => a.id.startsWith('budget')).length },
     { id: 'settings',  label: 'Ajustes',      icon: <Settings2 size={14} /> },
   ]
@@ -338,11 +346,11 @@ export default function FinancePage() {
         </section>
       ) : (
         <>
-          {data.missingV2 && (
+          {(data.missingV2 || data.missingV3) && (
             <section style={{ ...cardStyle(isMobile), display: 'flex', gap: '12px', alignItems: 'flex-start', borderColor: '#FFB80055' }}>
               <Database size={20} color="var(--amber)" style={{ flexShrink: 0 }} />
               <div style={{ fontSize: '13px', lineHeight: 1.5 }}>
-                <strong>Falta actualizar la base de datos.</strong> Ejecuta <code>supabase/finance_v2.sql</code> en el editor SQL de Supabase para registrar con los nuevos medios de pago y usar el Banco. Luego recarga la página.
+                <strong>Falta actualizar la base de datos.</strong> Ejecuta {data.missingV2 && <><code>supabase/finance_v2.sql</code> y luego </>}<code>supabase/finance_v3.sql</code> en el editor SQL de Supabase para usar las cuentas (banco, Binance, AirTM, Zinli, efectivo…) y que cada movimiento mueva su saldo. Luego recarga la página.
               </div>
             </section>
           )}
@@ -465,7 +473,8 @@ export default function FinancePage() {
             <BankTab banks={data.banks} adjustments={data.adjustments} txs={txs} categories={categories} rates={rates}
               settings={data.settings} isMobile={isMobile} missingV2={data.missingV2}
               onSaveBank={handleSaveBank} onArchiveBank={handleArchiveBank}
-              onAddAdjustment={handleAddAdjustment} onDeleteAdjustment={handleDeleteAdjustment} />
+              onAddAdjustment={handleAddAdjustment} onDeleteAdjustment={handleDeleteAdjustment}
+              onLinkTransactions={handleLinkTransactions} />
           )}
 
           {tab === 'budgets' && (

@@ -7,7 +7,7 @@ import type {
 import type { SavingsGoalWithProgress } from '@/types/savings'
 import {
   CURRENCY_LIST, PAY_METHODS, RATE_LABELS, EXPENSE_COLOR, INCOME_COLOR, TxInput, Converted, CategoryInput,
-  convert, defaultSourceFor, fmtCurrency, fmtRate, rateValue, round2, isBankMethod,
+  convert, defaultSourceFor, fmtCurrency, fmtRate, rateValue, round2, accountForMethod, accountIcon, txInAccount,
 } from '@/lib/finance'
 import { localDateKey, daysAgoKey } from '@/lib/dates'
 import Modal, { fieldInput, fieldLabel } from '@/components/savings/Modal'
@@ -35,14 +35,13 @@ interface Props {
 }
 
 // Medio de pago sugerido según la moneda
-const methodFor = (c: Currency): PayMethod => (c === 'VES' ? 'pago_movil' : c === 'USDT' ? 'binance' : 'efectivo_usd')
+const methodFor = (c: Currency): PayMethod => (c === 'VES' ? 'pago_movil' : c === 'USDT' || c === 'USDC' ? 'binance' : 'efectivo_usd')
 
 export default function TransactionModal({
   initialKind, tx, copyOf, categories, banks, rates, settings, savingsGoals, onSubmit, onCreateCategory, onClose,
 }: Props) {
   const base = tx ?? copyOf
   const activeBanks = banks.filter(b => !b.archived || b.id === base?.bank_account_id)
-  const defaultBank = activeBanks.find(b => b.is_default) ?? activeBanks[0]
 
   const [kind,     setKind]     = useState<TxKind>(base?.kind ?? initialKind)
   const [amount,   setAmount]   = useState<number | null>(base?.amount ?? null)
@@ -51,7 +50,9 @@ export default function TransactionModal({
   const [catId,    setCatId]    = useState<string | null>(base?.category_id ?? null)
   const [date,     setDate]     = useState(tx?.date ?? localDateKey())
   const [method,   setMethod]   = useState<PayMethod>(base?.payment_method && PAY_METHODS.some(m => m.id === base.payment_method) ? base.payment_method : methodFor(base?.currency ?? 'VES'))
-  const [bankId,   setBankId]   = useState<string>(base?.bank_account_id ?? defaultBank?.id ?? '')
+  const [bankId,   setBankId]   = useState<string>(
+    base ? base.bank_account_id ?? '' : accountForMethod(methodFor('VES'), activeBanks)?.id ?? '',
+  )
   const [desc,     setDesc]     = useState(base?.description ?? '')
   const [goalId,   setGoalId]   = useState('')
   const [keepRate, setKeepRate] = useState(!!tx)
@@ -79,10 +80,23 @@ export default function TransactionModal({
     return convert(amount, currency, source, rates, settings)
   }, [amount, currency, source, rates, settings, frozen])
 
+  // Cambiar el medio de pago elige sola la cuenta que se mueve
+  function pickMethod(m: PayMethod) {
+    setMethod(m)
+    setBankId(accountForMethod(m, activeBanks)?.id ?? '')
+  }
+
+  // Elegir una cuenta ajusta el medio de pago si no le corresponde
+  function pickAccount(id: string) {
+    setBankId(id)
+    const acc = activeBanks.find(b => b.id === id)
+    if (acc && !acc.methods.includes(method) && acc.methods.length) setMethod(acc.methods[0])
+  }
+
   function changeCurrency(c: Currency) {
     setCurrency(c)
     setSource(defaultSourceFor(c, settings))
-    if (!tx) setMethod(methodFor(c))
+    if (!tx) pickMethod(methodFor(c))
   }
 
   function changeKind(k: TxKind) {
@@ -97,7 +111,7 @@ export default function TransactionModal({
     if (typeof conv === 'string') { setError(conv); return }
     if (!conv) return
     if (!date) { setError('Elige la fecha.'); return }
-    const linkBank = isBankMethod(method) && bankId ? bankId : null
+    const linkBank = bankId || null
     setSaving(true)
     const err = await onSubmit({
       tx: {
@@ -115,7 +129,9 @@ export default function TransactionModal({
   // En Bs, la tasa elegida es la que congela su valor en $
   const sourceOptions: RateSource[] = currency === 'EUR' ? ['bcv_eur', 'custom'] : ['bcv_usd', 'binance', 'custom']
   const title = tx ? 'Editar movimiento' : copyOf ? 'Duplicar movimiento' : kind === 'income' ? 'Nuevo ingreso' : 'Nuevo gasto'
-  const showBank = isBankMethod(method)
+  const account = activeBanks.find(b => b.id === bankId)
+  const preview = account && conv && typeof conv !== 'string'
+    ? txInAccount({ ...conv, amount: amount ?? 0, currency } as FinanceTransaction, account) : null
 
   return (
     <>
@@ -194,7 +210,7 @@ export default function TransactionModal({
             <span style={fieldLabel}>MEDIO DE PAGO</span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: '6px' }}>
               {PAY_METHODS.map(m => (
-                <button key={m.id} type="button" onClick={() => setMethod(m.id)} aria-pressed={method === m.id} style={{
+                <button key={m.id} type="button" onClick={() => pickMethod(m.id)} aria-pressed={method === m.id} style={{
                   display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 9px',
                   borderRadius: 'var(--radius-sm)', cursor: 'pointer', fontSize: '12px', textAlign: 'left',
                   fontWeight: method === m.id ? 600 : 500,
@@ -208,24 +224,43 @@ export default function TransactionModal({
             </div>
           </div>
 
-          {showBank && (
-            <div>
-              <label style={fieldLabel} htmlFor="fin-bank">CUENTA DE BANCO</label>
-              {activeBanks.length ? (
-                <select id="fin-bank" value={bankId} onChange={e => setBankId(e.target.value)} style={fieldInput}>
-                  <option value="">Sin vincular a un banco</option>
-                  {activeBanks.map(b => <option key={b.id} value={b.id}>🏦 {b.name}{b.bank ? ` · ${b.bank}` : ''} ({b.currency === 'VES' ? 'Bs' : '$'})</option>)}
-                </select>
-              ) : (
-                <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted)' }}>Agrega tu banco en la pestaña <strong>Banco</strong> para que este movimiento mueva su saldo.</p>
-              )}
-              {bankId && (
-                <p style={{ margin: '6px 0 0', fontSize: '11px', color: 'var(--muted)' }}>
-                  {kind === 'income' ? 'Se sumará al' : 'Se restará del'} saldo de esta cuenta.
-                </p>
-              )}
-            </div>
-          )}
+          <div>
+            <span style={fieldLabel}>{kind === 'income' ? 'CUENTA A LA QUE ENTRA' : 'CUENTA DE LA QUE SALE'}</span>
+            {activeBanks.length ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '6px' }}>
+                {activeBanks.map(b => (
+                  <button key={b.id} type="button" onClick={() => pickAccount(b.id)} aria-pressed={bankId === b.id} style={{
+                    display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 9px', textAlign: 'left',
+                    borderRadius: 'var(--radius-sm)', cursor: 'pointer', fontSize: '12px',
+                    fontWeight: bankId === b.id ? 600 : 500,
+                    background: bankId === b.id ? `${b.color}1f` : 'transparent',
+                    border: `1px solid ${bankId === b.id ? `${b.color}88` : 'var(--border)'}`,
+                    color: bankId === b.id ? b.color : 'var(--muted)',
+                  }}>
+                    <span>{accountIcon(b)}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.name}</span>
+                    <span style={{ marginLeft: 'auto', fontSize: '10px', opacity: 0.8 }}>{b.currency === 'VES' ? 'Bs' : b.currency === 'USD' ? '$' : b.currency}</span>
+                  </button>
+                ))}
+                <button type="button" onClick={() => setBankId('')} aria-pressed={!bankId} style={{
+                  padding: '7px 9px', borderRadius: 'var(--radius-sm)', cursor: 'pointer', fontSize: '12px',
+                  background: !bankId ? '#ffffff10' : 'transparent', border: `1px solid ${!bankId ? 'var(--muted)' : 'var(--border)'}`,
+                  color: 'var(--muted)',
+                }}>Ninguna</button>
+              </div>
+            ) : (
+              <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted)' }}>Crea tus cuentas (banco, Binance, Zinli, efectivo…) en la pestaña <strong>Banco</strong> para que cada movimiento mueva su saldo.</p>
+            )}
+            {account && preview != null ? (
+              <p style={{ margin: '6px 0 0', fontSize: '11px', color }}>
+                {kind === 'income' ? 'Se sumarán' : 'Se restarán'} <strong style={{ fontFamily: 'var(--font-mono)' }}>{fmtCurrency(preview, account.currency)}</strong> {kind === 'income' ? 'a' : 'de'} {account.name}.
+              </p>
+            ) : activeBanks.length > 0 && !account ? (
+              <p style={{ margin: '6px 0 0', fontSize: '11px', color: 'var(--amber)' }}>
+                {accountForMethod(method, activeBanks) ? 'Este movimiento no moverá ninguna cuenta.' : 'Ninguna cuenta usa este medio de pago: no se moverá ningún saldo.'}
+              </p>
+            ) : null}
+          </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '6px' }}>
             <label style={fieldLabel} htmlFor="fin-date">FECHA</label>

@@ -1,5 +1,7 @@
 export type TxKind     = 'income' | 'expense'
-export type Currency   = 'VES' | 'USD' | 'EUR' | 'USDT'
+export type Currency   = 'VES' | 'USD' | 'EUR' | 'USDT' | 'USDC'
+export type AccountCurrency = 'VES' | 'USD' | 'USDT' | 'USDC'
+export type AccountKind = 'bank' | 'wallet' | 'cash'
 export type RateSource = 'bcv_usd' | 'bcv_eur' | 'binance' | 'custom'
 export type PayMethod  =
   | 'efectivo_bs' | 'efectivo_usd' | 'pago_movil' | 'transferencia' | 'tarjeta'
@@ -10,7 +12,9 @@ export interface BankAccount {
   user_id: string
   name: string
   bank: string
-  currency: 'VES' | 'USD'
+  currency: AccountCurrency
+  kind: AccountKind
+  methods: PayMethod[]             // medios de pago que mueven esta cuenta
   initial_balance: number
   color: string
   is_default: boolean

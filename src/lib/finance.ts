@@ -3,7 +3,7 @@ import { localDateKey } from '@/lib/dates'
 import { round2 } from '@/lib/savings'
 import type {
   BaseCurrency, Currency, FinanceAlert, FinanceCategory, FinanceFilters, FinanceSettings,
-  FinanceTransaction, PayMethod, RateSnapshot, BankAccount, BankAdjustment, RateSource, RatesPayload, TxKind,
+  FinanceTransaction, PayMethod, RateSnapshot, BankAccount, BankAdjustment, AccountCurrency, AccountKind, RateSource, RatesPayload, TxKind,
 } from '@/types/finance'
 
 export { parseAmount, round2 } from '@/lib/savings'
@@ -15,6 +15,7 @@ export const CURRENCY_LIST: { id: Currency; label: string; symbol: string }[] = 
   { id: 'USD',  label: 'Dólares',   symbol: '$' },
   { id: 'EUR',  label: 'Euros',     symbol: '€' },
   { id: 'USDT', label: 'USDT',      symbol: '₮' },
+  { id: 'USDC', label: 'USDC',      symbol: 'USDC' },
 ]
 
 export const RATE_LABELS: Record<RateSource, string> = {
@@ -90,6 +91,7 @@ export function fmtCurrency(amount: number, currency: Currency | BaseCurrency): 
     case 'VES':  return `Bs. ${n}`
     case 'EUR':  return `€${n}`
     case 'USDT': return `${n} USDT`
+    case 'USDC': return `${n} USDC`
     default:     return `$${n}`
   }
 }
@@ -109,7 +111,7 @@ export function rateValue(source: RateSource, rates: RatesPayload | null, settin
 // Tasa sugerida según la moneda del movimiento
 export function defaultSourceFor(currency: Currency, settings: FinanceSettings | null): RateSource {
   if (currency === 'EUR')  return 'bcv_eur'
-  if (currency === 'USDT') return 'binance'
+  if (currency === 'USDT' || currency === 'USDC') return 'binance'
   return settings?.default_rate_source && settings.default_rate_source !== 'bcv_eur' ? settings.default_rate_source : 'bcv_usd'
 }
 
@@ -135,7 +137,7 @@ export function convert(
   const rate = rateValue(source, rates, settings)
   if (!rate) return `La tasa ${RATE_LABELS[source]} no está disponible.`
   const ves = round2(amount * rate)
-  if (currency === 'USD' || currency === 'USDT') {
+  if (currency === 'USD' || currency === 'USDT' || currency === 'USDC') {
     return { rate, usd_rate: rate, amount_ves: ves, amount_usd: round2(amount) }
   }
   // EUR → Bs con la tasa elegida, y Bs → $ con la tasa de referencia del $
@@ -155,6 +157,7 @@ export interface FinanceData {
   adjustments: BankAdjustment[]
   missingTables: boolean
   missingV2: boolean              // falta ejecutar supabase/finance_v2.sql
+  missingV3: boolean              // falta ejecutar supabase/finance_v3.sql
 }
 
 const isMissing = (e: { code?: string; message: string } | null) =>
@@ -187,7 +190,7 @@ async function loadAllTransactions(userId: string) {
 
 export async function loadFinance(userId: string): Promise<FinanceData> {
   const supabase = createClient()
-  const [setRes, catRes, txRes, snapRes, bankRes, adjRes] = await Promise.all([
+  const [setRes, catRes, txRes, snapRes, bankRes, adjRes, v3Res] = await Promise.all([
     supabase.from('finance_settings').select('*').eq('user_id', userId).maybeSingle(),
     supabase.from('finance_categories').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
     loadAllTransactions(userId),
@@ -196,6 +199,7 @@ export async function loadFinance(userId: string): Promise<FinanceData> {
     supabase.from('bank_accounts').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
     supabase.from('bank_adjustments').select('*').eq('user_id', userId)
       .order('date', { ascending: false }).order('created_at', { ascending: false }),
+    supabase.from('bank_accounts').select('methods, kind').limit(1),
   ])
 
   const missing = [setRes.error, catRes.error, txRes.error].some(isMissing)
@@ -222,10 +226,35 @@ export async function loadFinance(userId: string): Promise<FinanceData> {
     adjustments: ((adjRes.data || []) as BankAdjustment[]).map(a => ({ ...a, amount: Number(a.amount) })),
     missingTables: missing,
     missingV2: !missing && [bankRes.error, adjRes.error].some(isMissing),
+    missingV3: !missing && !bankRes.error && !!v3Res.error,
   }
 }
 
-export const normBank = (b: BankAccount): BankAccount => ({ ...b, initial_balance: Number(b.initial_balance) })
+export const normBank = (b: BankAccount): BankAccount => ({
+  ...b, initial_balance: Number(b.initial_balance), kind: b.kind ?? 'bank',
+  methods: b.methods ?? ['pago_movil', 'transferencia', 'tarjeta'],
+})
+
+// Plantillas de cuentas: bancos nacionales en Bs y billeteras en divisas
+export const ACCOUNT_PRESETS: { id: string; label: string; icon: string; kind: AccountKind; currency: AccountCurrency; methods: PayMethod[]; color: string }[] = [
+  { id: 'bank',     label: 'Banco nacional', icon: '🏦', kind: 'bank',   currency: 'VES',  methods: ['pago_movil', 'transferencia', 'tarjeta'], color: '#4D7CFF' },
+  { id: 'binance',  label: 'Binance',        icon: '🟡', kind: 'wallet', currency: 'USDT', methods: ['binance'],      color: '#F0B90B' },
+  { id: 'airtm',    label: 'AirTM',          icon: '🔵', kind: 'wallet', currency: 'USD',  methods: ['airtm'],        color: '#3B82F6' },
+  { id: 'zinli',    label: 'Zinli',          icon: '🟣', kind: 'wallet', currency: 'USD',  methods: ['zinli'],        color: '#8B5CF6' },
+  { id: 'wally',    label: 'Wally',          icon: '🟢', kind: 'wallet', currency: 'USD',  methods: ['wally'],        color: '#22C55E' },
+  { id: 'zelle',    label: 'Zelle',          icon: '⚡', kind: 'wallet', currency: 'USD',  methods: ['zelle'],        color: '#A855F7' },
+  { id: 'cash_bs',  label: 'Efectivo Bs',    icon: '💵', kind: 'cash',   currency: 'VES',  methods: ['efectivo_bs'],  color: '#00FF88' },
+  { id: 'cash_usd', label: 'Efectivo $',     icon: '💲', kind: 'cash',   currency: 'USD',  methods: ['efectivo_usd'], color: '#7CFFCB' },
+]
+
+export const accountIcon = (a: BankAccount) =>
+  a.kind === 'bank' ? '🏦' : PAY_METHODS.find(m => m.id === a.methods[0])?.icon ?? '👛'
+
+// Cuenta que mueve un medio de pago (la predeterminada primero)
+export function accountForMethod(method: PayMethod, accounts: BankAccount[]): BankAccount | undefined {
+  const list = accounts.filter(a => !a.archived && a.methods.includes(method))
+  return list.find(a => a.is_default) ?? list[0]
+}
 
 // ── Escritura ───────────────────────────────────────────────────────────────
 
@@ -276,12 +305,13 @@ export async function saveSnapshot(userId: string, rates: RatesPayload) {
 
 // ── Banco ───────────────────────────────────────────────────────────────────
 
-export type BankInput = Pick<BankAccount, 'name' | 'bank' | 'currency' | 'initial_balance' | 'color' | 'is_default'>
+export type BankInput = Pick<BankAccount, 'name' | 'bank' | 'currency' | 'initial_balance' | 'color' | 'is_default' | 'kind' | 'methods'>
 
 export async function saveBank(userId: string, b: BankInput, id?: string) {
   const sb = createClient()
   // Solo una cuenta puede ser la predeterminada
-  if (b.is_default) await sb.from('bank_accounts').update({ is_default: false }).eq('user_id', userId).neq('id', id ?? '00000000-0000-0000-0000-000000000000')
+  if (b.is_default) await sb.from('bank_accounts').update({ is_default: false }).eq('user_id', userId)
+    .overlaps('methods', b.methods).neq('id', id ?? '00000000-0000-0000-0000-000000000000')
   const q = id
     ? sb.from('bank_accounts').update(b).eq('id', id)
     : sb.from('bank_accounts').insert({ ...b, user_id: userId })
@@ -301,7 +331,15 @@ export async function deleteAdjustment(id: string) {
 }
 
 // Monto de un movimiento en la moneda de la cuenta (Bs exactos o $ con la tasa congelada)
-export const txInAccount = (t: FinanceTransaction, acc: BankAccount) => (acc.currency === 'VES' ? t.amount_ves : t.amount_usd)
+export const txInAccount = (t: FinanceTransaction, acc: BankAccount) => {
+  if (acc.currency === 'VES') return t.amount_ves
+  // Cuenta en divisas: si el movimiento fue en $, USDT o USDC se usa el monto exacto
+  return t.currency === 'USD' || t.currency === 'USDT' || t.currency === 'USDC' ? t.amount : t.amount_usd
+}
+
+export async function linkTransactions(ids: string[], accountId: string) {
+  return createClient().from('finance_transactions').update({ bank_account_id: accountId }).in('id', ids)
+}
 
 export interface BankSummary { balance: number; income: number; expense: number; adjIn: number; adjOut: number }
 

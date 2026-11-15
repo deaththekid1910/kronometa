@@ -1,15 +1,15 @@
 'use client'
 
 import { useState } from 'react'
-import type { BankAccount, BankAdjustment, FinanceCategory, FinanceSettings, FinanceTransaction, RatesPayload } from '@/types/finance'
+import type { AccountCurrency, BankAccount, BankAdjustment, FinanceCategory, FinanceSettings, FinanceTransaction, PayMethod, RatesPayload } from '@/types/finance'
 import {
-  BankInput, EXPENSE_COLOR, INCOME_COLOR, PAY_METHODS, bankSummary, fmtCurrency, methodLabel, rateValue, txInAccount, usdSource,
+  ACCOUNT_PRESETS, BankInput, EXPENSE_COLOR, INCOME_COLOR, PAY_METHODS, accountIcon, bankSummary, fmtCurrency, methodLabel, rateValue, txInAccount, usdSource,
 } from '@/lib/finance'
 import { localDateKey } from '@/lib/dates'
 import Modal, { fieldInput, fieldLabel } from '@/components/savings/Modal'
 import ColorPicker, { firstUnusedColor } from '@/components/ui/ColorPicker'
 import Button from '@/components/ui/Button'
-import { Building2, Plus, Pencil, ArrowDownToLine, ArrowUpFromLine, Star, Archive, Trash2, Database } from 'lucide-react'
+import { Building2, Plus, Pencil, ArrowDownToLine, ArrowUpFromLine, Star, Archive, Trash2, Database, Link2 } from 'lucide-react'
 import MoneyInput from './MoneyInput'
 import RateHint from './RateHint'
 import { Chip, ErrorBox, IconButton, Segmented, cardStyle } from './ui'
@@ -22,7 +22,6 @@ export const VE_BANKS = [
   'Banco Plaza', 'Sofitasa', 'Banco Activo', '100% Banco', 'Banfanb', 'Mi Banco', 'Bancrecer', 'Banco Caroní',
 ]
 
-const NATIONAL = PAY_METHODS.filter(m => m.bank)
 
 interface Props {
   banks: BankAccount[]
@@ -37,11 +36,12 @@ interface Props {
   onArchiveBank: (b: BankAccount) => Promise<void>
   onAddAdjustment: (a: Pick<BankAdjustment, 'account_id' | 'kind' | 'amount' | 'note' | 'date'>) => Promise<string | null>
   onDeleteAdjustment: (a: BankAdjustment) => Promise<void>
+  onLinkTransactions: (ids: string[], account: BankAccount) => Promise<void>
 }
 
 export default function BankTab(p: Props) {
   const { banks, adjustments, txs, categories, rates, settings, isMobile } = p
-  const [form,   setForm]   = useState<{ bank?: BankAccount } | null>(null)
+  const [form,   setForm]   = useState<{ bank?: BankAccount; preset?: string } | null>(null)
   const [adjust, setAdjust] = useState<{ account: BankAccount; kind: 'in' | 'out' } | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
 
@@ -61,7 +61,8 @@ export default function BankTab(p: Props) {
   let totalVes = 0
   for (const b of active) {
     const s = bankSummary(b, txs, adjustments)
-    totalVes += b.currency === 'VES' ? s.balance : usdRate ? s.balance * usdRate : 0
+    const r = b.currency === 'USDT' || b.currency === 'USDC' ? rateValue('binance', rates, settings) ?? usdRate : usdRate
+    totalVes += b.currency === 'VES' ? s.balance : r ? s.balance * r : 0
   }
 
   return (
@@ -69,30 +70,36 @@ export default function BankTab(p: Props) {
       <section style={{ ...cardStyle(isMobile), background: `linear-gradient(135deg, ${BANK_COLOR}18, var(--surface) 60%)`, borderColor: `${BANK_COLOR}44` }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
           <div>
-            <div style={{ fontSize: '11px', color: BANK_COLOR, fontWeight: 600, letterSpacing: '1px' }}>SALDO TOTAL EN BANCOS</div>
+            <div style={{ fontSize: '11px', color: BANK_COLOR, fontWeight: 600, letterSpacing: '1px' }}>SALDO TOTAL EN TUS CUENTAS</div>
             <div style={{ fontSize: isMobile ? '22px' : '26px', fontWeight: 700, fontFamily: 'var(--font-mono)', marginTop: '4px' }}>{fmtCurrency(totalVes, 'VES')}</div>
             {usdRate && <div style={{ fontSize: '12px', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>≈ {fmtCurrency(totalVes / usdRate, 'USD')} a tasa del día</div>}
           </div>
-          <Button icon={<Plus size={14} />} onClick={() => setForm({})} style={{ background: BANK_COLOR, color: '#fff' }}>Agregar banco</Button>
+          <Button icon={<Plus size={14} />} onClick={() => setForm({})} style={{ background: BANK_COLOR, color: '#fff' }}>Agregar cuenta</Button>
         </div>
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '12px', fontSize: '11px', color: 'var(--muted)', alignItems: 'center' }}>
-          Vinculado con:
-          {NATIONAL.map(m => <span key={m.id} style={{ padding: '3px 8px', borderRadius: '999px', border: `1px solid ${m.color}55`, color: m.color }}>{m.icon} {m.label}</span>)}
+          Agregar rápido:
+          {ACCOUNT_PRESETS.map(pr => (
+            <button key={pr.id} type="button" onClick={() => setForm({ preset: pr.id })} style={{
+              padding: '3px 9px', borderRadius: '999px', border: `1px solid ${pr.color}55`, color: pr.color,
+              background: 'transparent', cursor: 'pointer', fontSize: '11px',
+            }}>{pr.icon} {pr.label}</button>
+          ))}
         </div>
       </section>
 
       {active.length === 0 && (
         <section style={{ ...cardStyle(isMobile), textAlign: 'center', color: 'var(--muted)', fontSize: '13px', lineHeight: 1.6 }}>
           <Building2 size={28} color={BANK_COLOR} style={{ marginBottom: '6px' }} /><br />
-          Agrega tu cuenta de banco con su saldo inicial. Cada gasto o ingreso que hagas con <strong>tarjeta, pago móvil o transferencia</strong> moverá su saldo automáticamente.
+          Agrega tus cuentas con su saldo inicial: tu banco en Bs, Binance en USDT, AirTM, Zinli o Wally en $, y tu efectivo. Cada gasto o ingreso <strong>suma o resta</strong> automáticamente en la cuenta del medio de pago que uses.
         </section>
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '10px', alignItems: 'start' }}>
         {active.map(b => {
           const s = bankSummary(b, txs, adjustments)
-          const cur = b.currency === 'VES' ? 'VES' : 'USD'
+          const cur = b.currency
           const open = openId === b.id
+          const unlinked = txs.filter(t => !t.bank_account_id && b.methods.includes(t.payment_method))
           return (
             <section key={b.id} style={{ ...cardStyle(isMobile), borderColor: `${b.color}55` }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'flex-start' }}>
@@ -101,12 +108,12 @@ export default function BankTab(p: Props) {
                     width: '38px', height: '38px', borderRadius: '10px', flexShrink: 0,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                     background: `${b.color}1f`, border: `1px solid ${b.color}55`, color: b.color,
-                  }}><Building2 size={18} /></div>
+                  }}><span style={{ fontSize: '18px' }}>{accountIcon(b)}</span></div>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: '14px', fontWeight: 600, display: 'flex', gap: '6px', alignItems: 'center' }}>
                       {b.name} {b.is_default && <Star size={12} color="#FFB800" fill="#FFB800" aria-label="Predeterminada" />}
                     </div>
-                    <div style={{ fontSize: '11px', color: 'var(--muted)' }}>{b.bank || 'Banco'} · {b.currency === 'VES' ? 'Bolívares' : 'Dólares'}</div>
+                    <div style={{ fontSize: '11px', color: 'var(--muted)' }}>{b.bank ? `${b.bank} · ` : ''}{CUR_LABEL[b.currency]} · {b.methods.map(methodLabel).join(', ')}</div>
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '4px' }}>
@@ -118,6 +125,15 @@ export default function BankTab(p: Props) {
               <div style={{ fontSize: '24px', fontWeight: 700, fontFamily: 'var(--font-mono)', margin: '12px 0 2px', color: s.balance < 0 ? EXPENSE_COLOR : 'var(--text)' }}>
                 {fmtCurrency(s.balance, cur)}
               </div>
+              {unlinked.length > 0 && (
+                <button type="button" onClick={() => p.onLinkTransactions(unlinked.map(t => t.id), b)} style={{
+                  display: 'flex', alignItems: 'center', gap: '6px', width: '100%', marginTop: '8px', padding: '7px 10px',
+                  borderRadius: 'var(--radius-sm)', cursor: 'pointer', fontSize: '12px', textAlign: 'left',
+                  background: '#FFB80012', border: '1px solid #FFB80055', color: 'var(--amber)',
+                }}>
+                  <Link2 size={13} /> Tienes {unlinked.length} movimiento(s) con {b.methods.map(methodLabel).join(' / ')} sin cuenta: vincularlos aquí
+                </button>
+              )}
               {b.currency === 'VES' && usdRate && (
                 <div style={{ fontSize: '11px', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>≈ {fmtCurrency(s.balance / usdRate, 'USD')}</div>
               )}
@@ -157,7 +173,7 @@ export default function BankTab(p: Props) {
       )}
 
       {form && (
-        <BankModal bank={form.bank} rates={rates} settings={settings}
+        <BankModal bank={form.bank} preset={form.preset} rates={rates} settings={settings}
           usedColors={banks.filter(b => b.id !== form.bank?.id).map(b => b.color)}
           onClose={() => setForm(null)}
           onSubmit={async v => { const e = await p.onSaveBank(v, form.bank?.id); if (!e) setForm(null); return e }} />
@@ -184,7 +200,7 @@ function History({ account, txs, adjustments, categories, onDeleteAdjustment }: 
   account: BankAccount; txs: FinanceTransaction[]; adjustments: BankAdjustment[]; categories: FinanceCategory[]
   onDeleteAdjustment: (a: BankAdjustment) => Promise<void>
 }) {
-  const cur = account.currency === 'VES' ? 'VES' : 'USD'
+  const cur = account.currency
   const catMap = new Map(categories.map(c => [c.id, c]))
   const rows = [
     ...txs.filter(t => t.bank_account_id === account.id).map(t => ({
@@ -220,48 +236,94 @@ function History({ account, txs, adjustments, categories, onDeleteAdjustment }: 
   )
 }
 
-function BankModal({ bank, rates, settings, usedColors, onSubmit, onClose }: {
-  bank?: BankAccount; rates: RatesPayload | null; settings: FinanceSettings; usedColors: string[]
+const CUR_LABEL: Record<AccountCurrency, string> = { VES: 'Bolívares', USD: 'Dólares', USDT: 'USDT', USDC: 'USDC' }
+const CUR_PREFIX: Record<AccountCurrency, string> = { VES: 'Bs.', USD: '$', USDT: '₮', USDC: 'USDC' }
+
+function BankModal({ bank, preset, rates, settings, usedColors, onSubmit, onClose }: {
+  bank?: BankAccount; preset?: string; rates: RatesPayload | null; settings: FinanceSettings; usedColors: string[]
   onSubmit: (b: BankInput) => Promise<string | null>; onClose: () => void
 }) {
-  const [name,     setName]     = useState(bank?.name ?? '')
+  const start = ACCOUNT_PRESETS.find(x => x.id === preset) ?? ACCOUNT_PRESETS[0]
+  const [type,     setType]     = useState(bank ? '' : start.id)
+  const [name,     setName]     = useState(bank?.name ?? (start.kind === 'bank' ? '' : start.label))
   const [bankName, setBankName] = useState(bank?.bank ?? '')
-  const [currency, setCurrency] = useState<'VES' | 'USD'>(bank?.currency ?? 'VES')
+  const [currency, setCurrency] = useState<AccountCurrency>(bank?.currency ?? start.currency)
+  const [methods,  setMethods]  = useState<PayMethod[]>(bank?.methods ?? start.methods)
   const [initial,  setInitial]  = useState<number | null>(bank?.initial_balance ?? null)
-  const [color,    setColor]    = useState(bank?.color ?? firstUnusedColor(usedColors))
-  const [isDef,    setIsDef]    = useState(bank?.is_default ?? usedColors.length === 0)
+  const [color,    setColor]    = useState(bank?.color ?? (usedColors.includes(start.color) ? firstUnusedColor(usedColors) : start.color))
+  const [isDef,    setIsDef]    = useState(bank?.is_default ?? true)
   const [err,      setErr]      = useState('')
   const [saving,   setSaving]   = useState(false)
+  const kind = bank?.kind ?? ACCOUNT_PRESETS.find(x => x.id === type)?.kind ?? 'bank'
+
+  function applyPreset(id: string) {
+    const pr = ACCOUNT_PRESETS.find(x => x.id === id)
+    if (!pr) return
+    setType(id); setCurrency(pr.currency); setMethods(pr.methods); setColor(pr.color)
+    setName(pr.kind === 'bank' ? '' : pr.label)
+  }
+
+  const toggleMethod = (m: PayMethod) => setMethods(ms => (ms.includes(m) ? ms.filter(x => x !== m) : [...ms, m]))
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (!name.trim() && !bankName.trim()) { setErr('Ponle un nombre a la cuenta.'); return }
+    if (!methods.length) { setErr('Elige al menos un medio de pago que mueva esta cuenta.'); return }
     setSaving(true)
-    const r = await onSubmit({ name: name.trim() || bankName.trim(), bank: bankName.trim(), currency, initial_balance: initial ?? 0, color, is_default: isDef })
+    const r = await onSubmit({
+      name: name.trim() || bankName.trim(), bank: bankName.trim(), currency, initial_balance: initial ?? 0,
+      color, is_default: isDef, kind, methods,
+    })
     setSaving(false)
     if (r) setErr(r)
   }
 
   return (
-    <Modal title={bank ? 'Editar cuenta de banco' : 'Agregar banco'} icon={<Building2 size={17} />} color={color} onClose={onClose} maxWidth={520}>
+    <Modal title={bank ? 'Editar cuenta' : 'Agregar cuenta'} icon={<Building2 size={17} />} color={color} onClose={onClose} maxWidth={560}>
       <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <div>
-          <label style={fieldLabel} htmlFor="bk-bank">BANCO</label>
-          <input id="bk-bank" list="ve-banks" value={bankName} onChange={e => setBankName(e.target.value)} placeholder="Elige o escribe tu banco" style={fieldInput} />
-          <datalist id="ve-banks">{VE_BANKS.map(b => <option key={b} value={b} />)}</datalist>
-        </div>
+        {!bank && (
+          <div>
+            <span style={fieldLabel}>TIPO DE CUENTA</span>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '6px' }}>
+              {ACCOUNT_PRESETS.map(pr => (
+                <button key={pr.id} type="button" onClick={() => applyPreset(pr.id)} aria-pressed={type === pr.id} style={{
+                  display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 9px', borderRadius: 'var(--radius-sm)',
+                  cursor: 'pointer', fontSize: '12px', textAlign: 'left', fontWeight: type === pr.id ? 600 : 500,
+                  background: type === pr.id ? `${pr.color}1f` : 'transparent',
+                  border: `1px solid ${type === pr.id ? `${pr.color}88` : 'var(--border)'}`,
+                  color: type === pr.id ? pr.color : 'var(--muted)',
+                }}>{pr.icon} {pr.label}</button>
+              ))}
+            </div>
+          </div>
+        )}
+        {kind === 'bank' && (
+          <div>
+            <label style={fieldLabel} htmlFor="bk-bank">BANCO</label>
+            <input id="bk-bank" list="ve-banks" value={bankName} onChange={e => setBankName(e.target.value)} placeholder="Elige o escribe tu banco" style={fieldInput} />
+            <datalist id="ve-banks">{VE_BANKS.map(b => <option key={b} value={b} />)}</datalist>
+          </div>
+        )}
         <div>
           <label style={fieldLabel} htmlFor="bk-name">NOMBRE DE LA CUENTA</label>
-          <input id="bk-name" value={name} onChange={e => setName(e.target.value)} maxLength={40} placeholder="Ej.: Cuenta nómina" style={fieldInput} />
+          <input id="bk-name" value={name} onChange={e => setName(e.target.value)} maxLength={40} placeholder={kind === 'bank' ? 'Ej.: Cuenta nómina' : 'Ej.: Binance personal'} style={fieldInput} />
         </div>
         <div>
           <span style={fieldLabel}>MONEDA DE LA CUENTA</span>
-          <Segmented value={currency} onChange={setCurrency} color={color} options={[{ id: 'VES', label: 'Bolívares (Bs.)' }, { id: 'USD', label: 'Dólares ($)' }]} />
+          <Segmented value={currency} onChange={setCurrency} color={color} options={(['VES', 'USD', 'USDT', 'USDC'] as AccountCurrency[]).map(c => ({ id: c, label: c === 'VES' ? 'Bs' : c === 'USD' ? '$' : c }))} />
+        </div>
+        <div>
+          <span style={fieldLabel}>MEDIOS DE PAGO QUE MUEVEN ESTA CUENTA</span>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {PAY_METHODS.filter(m => m.id !== 'otro').map(m => (
+              <Chip key={m.id} active={methods.includes(m.id)} color={m.color} onClick={() => toggleMethod(m.id)}>{m.icon} {m.label}</Chip>
+            ))}
+          </div>
         </div>
         <div>
           <label style={fieldLabel} htmlFor="bk-initial">SALDO INICIAL</label>
-          <MoneyInput id="bk-initial" value={initial} onChange={setInitial} prefix={currency === 'VES' ? 'Bs.' : '$'} />
-          <RateHint amount={initial} currency={currency} source={usdSource(settings)} rates={rates} settings={settings} color={color} />
+          <MoneyInput id="bk-initial" value={initial} onChange={setInitial} prefix={CUR_PREFIX[currency]} />
+          <RateHint amount={initial} currency={currency} source={currency === 'USDT' || currency === 'USDC' ? 'binance' : usdSource(settings)} rates={rates} settings={settings} color={color} />
         </div>
         <div>
           <span style={fieldLabel}>COLOR</span>
@@ -269,7 +331,7 @@ function BankModal({ bank, rates, settings, usedColors, onSubmit, onClose }: {
         </div>
         <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '12px', cursor: 'pointer' }}>
           <input type="checkbox" checked={isDef} onChange={e => setIsDef(e.target.checked)} />
-          Usar esta cuenta por defecto para tarjeta, pago móvil y transferencia
+          Usarla por defecto para estos medios de pago
         </label>
         <ErrorBox msg={err} />
         <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
@@ -309,8 +371,8 @@ function AdjustModal({ account, kind: initialKind, rates, settings, onSubmit, on
         <Segmented value={kind} onChange={setKind} color={color} options={[{ id: 'in', label: 'Entrada' }, { id: 'out', label: 'Salida' }]} />
         <div>
           <label style={fieldLabel} htmlFor="adj-amount">MONTO</label>
-          <MoneyInput id="adj-amount" autoFocus big value={amount} onChange={setAmount} prefix={account.currency === 'VES' ? 'Bs.' : '$'} />
-          <RateHint amount={amount} currency={account.currency} source={usdSource(settings)} rates={rates} settings={settings} color={color} />
+          <MoneyInput id="adj-amount" autoFocus big value={amount} onChange={setAmount} prefix={CUR_PREFIX[account.currency]} />
+          <RateHint amount={amount} currency={account.currency} source={account.currency === 'USDT' || account.currency === 'USDC' ? 'binance' : usdSource(settings)} rates={rates} settings={settings} color={color} />
         </div>
         <div>
           <label style={fieldLabel} htmlFor="adj-note">MOTIVO (OPCIONAL)</label>

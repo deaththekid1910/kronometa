@@ -184,7 +184,7 @@ export async function exportExcel(input: ExportInput) {
     active.forEach((b, i) => {
       const s = bankSummary(b, input.allTxs, input.adjustments)
       const r = bk.getRow(5 + i)
-      r.values = [b.name, b.bank, b.currency === 'VES' ? 'Bs' : '$', b.initial_balance, s.income, s.expense, s.adjIn - s.adjOut, s.balance]
+      r.values = [b.name, b.bank, b.currency === 'VES' ? 'Bs' : b.currency === 'USD' ? '$' : b.currency, b.initial_balance, s.income, s.expense, s.adjIn - s.adjOut, s.balance]
       for (let c = 4; c <= 8; c++) r.getCell(c).numFmt = '#,##0.00'
       r.getCell(8).font = font(s.balance >= 0 ? '0A0E1A' : 'D61F45', { bold: true })
     })
@@ -295,7 +295,7 @@ export async function exportPdf(input: ExportInput) {
       head: [['Cuenta', 'Banco', 'Saldo inicial', 'Ingresos', 'Gastos', 'Ajustes', 'Saldo actual']],
       body: active.map(b => {
         const s = bankSummary(b, input.allTxs, input.adjustments)
-        const c = b.currency === 'VES' ? 'VES' : 'USD'
+        const c = b.currency
         const f = (v: number) => clean(fmtCurrency(v, c))
         return [clean(b.name), clean(b.bank), f(b.initial_balance), f(s.income), f(s.expense), f(s.adjIn - s.adjOut), f(s.balance)]
       }),

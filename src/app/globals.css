@@ -74,6 +74,10 @@ input, textarea, select { font-family: var(--font-sans); }
 .text-muted  { color: var(--muted); }
 .text-dim    { color: var(--dim); }
 
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; }
   50%       { opacity: 0.3; }

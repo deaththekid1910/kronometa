@@ -1,0 +1,400 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createClient } from '@/lib/supabase'
+import { useBreakpoint } from '@/hooks/useBreakpoint'
+import { useRates } from '@/hooks/useRates'
+import { useXPStore } from '@/store/xpStore'
+import { playAchievementSound } from '@/lib/notificationSound'
+import {
+  FinanceData, CategoryInput, loadFinance, createTransaction, updateTransaction, deleteTransaction,
+  createCategory, updateCategory, saveSettings, saveSnapshot, applyFilters, valueGetter, totals, financeAlerts,
+  emptyFilters, monthRange, rateValue, usdSource, fmtCurrency, round2, FIN_ACCENT, INCOME_COLOR, EXPENSE_COLOR,
+} from '@/lib/finance'
+import { loadSavings, addContribution, adjustBalance, updateSavingsGoal, SAVINGS_GOAL_XP } from '@/lib/savings'
+import { localDateKey } from '@/lib/dates'
+import type { FinanceCategory, FinanceFilters, FinanceSettings, FinanceTransaction, RatesPayload, TxKind } from '@/types/finance'
+import type { SavingsGoalWithProgress } from '@/types/savings'
+import Button from '@/components/ui/Button'
+import { KpiGrid, ReportPanel } from '@/components/reports/ReportBlocks'
+import RatesBar from '@/components/finance/RatesBar'
+import TransactionModal, { TxFormResult } from '@/components/finance/TransactionModal'
+import TransactionList from '@/components/finance/TransactionList'
+import FinanceFiltersBar from '@/components/finance/FinanceFilters'
+import AlertsPanel from '@/components/finance/AlertsPanel'
+import BudgetsTab from '@/components/finance/BudgetsTab'
+import ReportsTab from '@/components/finance/ReportsTab'
+import SettingsTab from '@/components/finance/SettingsTab'
+import { cardStyle } from '@/components/finance/ui'
+import {
+  Landmark, Plus, Minus, LayoutGrid, List, BarChart2, Wallet, Settings2, Database, Bell, Clock,
+} from 'lucide-react'
+
+type Tab = 'summary' | 'movements' | 'reports' | 'budgets' | 'settings'
+const TAB_KEY = 'kronometa.finance.tab'
+
+type TxModal = { kind: TxKind; tx?: FinanceTransaction; copyOf?: FinanceTransaction }
+
+export default function FinancePage() {
+  const [userId,  setUserId]  = useState('')
+  const [data,    setData]    = useState<FinanceData | null>(null)
+  const [goals,   setGoals]   = useState<SavingsGoalWithProgress[]>([])
+  const [hasBinanceProfile, setHasBinanceProfile] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [tab,     setTab]     = useState<Tab>('summary')
+  const [filters, setFilters] = useState<FinanceFilters>(emptyFilters)
+  const [atToday, setAtToday] = useState(false)
+  const [modal,   setModal]   = useState<TxModal | null>(null)
+  const [notice,  setNotice]  = useState('')
+
+  const addXP    = useXPStore(s => s.addXP)
+  const isMobile = useBreakpoint() === 'mobile'
+
+  // Guarda la instantánea del día cuando llegan tasas nuevas
+  const onFreshRates = useCallback((r: RatesPayload) => {
+    if (!userId) return
+    saveSnapshot(userId, r).catch(() => {})
+    setData(d => {
+      if (!d) return d
+      const today = localDateKey()
+      const snap = { date: today, bcv_usd: r.bcv_usd, bcv_eur: r.bcv_eur, binance: r.binance.avg }
+      return { ...d, snapshots: [...d.snapshots.filter(s => s.date !== today), snap] }
+    })
+  }, [userId])
+  const { rates, loading: ratesLoading, error: ratesError, refresh } = useRates(onFreshRates)
+
+  const reloadGoals = useCallback(async (uid: string) => {
+    const s = await loadSavings(uid)
+    setGoals(s.goals.filter(g => g.status === 'active'))
+    setHasBinanceProfile(!!s.profile)
+  }, [])
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(TAB_KEY) as Tab | null
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- pestaña guardada
+      if (saved && ['summary', 'movements', 'reports', 'budgets', 'settings'].includes(saved)) setTab(saved)
+    } catch {}
+    (async () => {
+      const { data: { user } } = await createClient().auth.getUser()
+      if (!user) { setLoading(false); return }
+      setUserId(user.id)
+      const [d] = await Promise.all([loadFinance(user.id), reloadGoals(user.id).catch(() => {})])
+      setData(d)
+      setLoading(false)
+    })()
+  }, [reloadGoals])
+
+  // Si las tasas llegaron antes que el usuario, se guarda la instantánea igual
+  useEffect(() => {
+    if (userId && rates) saveSnapshot(userId, rates).catch(() => {})
+  }, [userId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  function selectTab(t: Tab) {
+    setTab(t)
+    try { localStorage.setItem(TAB_KEY, t) } catch {}
+  }
+
+  function flash(msg: string) {
+    setNotice(msg)
+    setTimeout(() => setNotice(''), 3500)
+  }
+
+  const settings   = data?.settings ?? null
+  const categories = useMemo(() => data?.categories ?? [], [data])
+  const txs        = useMemo(() => data?.transactions ?? [], [data])
+  const base       = settings?.base_currency ?? 'USD'
+  const todayUsd   = settings ? rateValue(usdSource(settings), rates, settings) : null
+  const valueOf    = useMemo(() => valueGetter(base, atToday, todayUsd), [base, atToday, todayUsd])
+
+  const filtered = useMemo(() => applyFilters(txs, filters, valueOf), [txs, filters, valueOf])
+  const month    = useMemo(() => { const r = monthRange(0); return txs.filter(t => t.date >= r.from && t.date <= r.to) }, [txs])
+  const monthT   = totals(month, valueOf)
+  const todayT   = totals(txs.filter(t => t.date === localDateKey()), valueOf)
+  const allT     = totals(txs, valueOf)
+  const alerts   = useMemo(() => financeAlerts(txs, categories), [txs, categories])
+  const fmt      = (v: number) => fmtCurrency(v, base)
+
+  // ── Acciones ──────────────────────────────────────────────────────────────
+
+  function upsertLocal(tx: FinanceTransaction) {
+    setData(d => d && ({
+      ...d,
+      transactions: [tx, ...d.transactions.filter(t => t.id !== tx.id)]
+        .sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at)),
+    }))
+  }
+
+  async function handleSubmitTx({ tx, goalId }: TxFormResult): Promise<string | null> {
+    if (modal?.tx) {
+      const { data: saved, error } = await updateTransaction(modal.tx.id, tx)
+      if (error || !saved) return 'No se pudo guardar el cambio. Inténtalo de nuevo.'
+      upsertLocal(saved)
+      setModal(null)
+      flash('Movimiento actualizado')
+      return null
+    }
+    const { data: saved, error } = await createTransaction(userId, tx)
+    if (error || !saved) return 'No se pudo registrar el movimiento. ¿Ejecutaste supabase/finance.sql?'
+    upsertLocal(saved)
+    setModal(null)
+
+    if (goalId) {
+      const goal = goals.find(g => g.id === goalId)
+      const amount = round2(saved.amount_usd)
+      const { error: cErr } = await addContribution(userId, goalId, amount, saved.description || 'Desde Finanzas')
+      if (cErr) { flash('El gasto se guardó, pero no se pudo abonar a la meta.'); return null }
+      if (hasBinanceProfile) await adjustBalance(amount, `Ahorro desde Finanzas${goal ? ` para "${goal.title}"` : ''}`, goalId)
+      if (goal && round2(goal.saved + amount) >= goal.target_amount) {
+        await updateSavingsGoal(goalId, { status: 'completed', completed_at: new Date().toISOString() })
+        addXP(SAVINGS_GOAL_XP)
+        playAchievementSound()
+        flash(`🎉 ¡Meta "${goal.title}" lograda! +${SAVINGS_GOAL_XP} XP`)
+      } else {
+        flash(`Gasto registrado y ${fmtCurrency(amount, 'USD')} abonados a "${goal?.title ?? 'la meta'}"`)
+      }
+      reloadGoals(userId).catch(() => {})
+      return null
+    }
+    flash(saved.kind === 'income' ? 'Ingreso registrado' : 'Gasto registrado')
+    return null
+  }
+
+  async function handleDelete(tx: FinanceTransaction) {
+    const { error } = await deleteTransaction(tx.id)
+    if (error) { flash('No se pudo borrar el movimiento.'); return }
+    setData(d => d && ({ ...d, transactions: d.transactions.filter(t => t.id !== tx.id) }))
+    flash(tx.savings_goal_id ? 'Movimiento borrado (el abono en el Almacén se mantiene)' : 'Movimiento borrado')
+  }
+
+  async function handleSaveSettings(s: FinanceSettings): Promise<string | null> {
+    const { data: saved, error } = await saveSettings(s)
+    if (error || !saved) return 'No se pudieron guardar los ajustes.'
+    setData(d => d && ({ ...d, settings: { ...saved, custom_rate: saved.custom_rate != null ? Number(saved.custom_rate) : null } }))
+    return null
+  }
+
+  function replaceCategory(c: FinanceCategory) {
+    const cat = { ...c, monthly_budget: c.monthly_budget != null ? Number(c.monthly_budget) : null }
+    setData(d => d && ({ ...d, categories: d.categories.some(x => x.id === cat.id) ? d.categories.map(x => (x.id === cat.id ? cat : x)) : [...d.categories, cat] }))
+  }
+
+  async function handleSaveCategory(c: CategoryInput, id?: string): Promise<string | null> {
+    const { data: saved, error } = id ? await updateCategory(id, c) : await createCategory(userId, c)
+    if (error || !saved) return 'No se pudo guardar la categoría.'
+    replaceCategory(saved as FinanceCategory)
+    return null
+  }
+
+  async function handleArchive(c: FinanceCategory, archived: boolean) {
+    const { data: saved } = await updateCategory(c.id, { archived })
+    if (saved) replaceCategory(saved as FinanceCategory)
+  }
+
+  async function handleSetBudget(c: FinanceCategory, budget: number | null): Promise<string | null> {
+    const { data: saved, error } = await updateCategory(c.id, { monthly_budget: budget })
+    if (error || !saved) return 'No se pudo guardar'
+    replaceCategory(saved as FinanceCategory)
+    return null
+  }
+
+  // ── Render ────────────────────────────────────────────────────────────────
+
+  const TABS: { id: Tab; label: string; icon: React.ReactNode; count?: number }[] = [
+    { id: 'summary',   label: 'Resumen',      icon: <LayoutGrid size={14} /> },
+    { id: 'movements', label: 'Movimientos',  icon: <List size={14} />, count: filtered.length },
+    { id: 'reports',   label: 'Reportes',     icon: <BarChart2 size={14} /> },
+    { id: 'budgets',   label: 'Presupuestos', icon: <Wallet size={14} />, count: alerts.filter(a => a.id.startsWith('budget')).length },
+    { id: 'settings',  label: 'Ajustes',      icon: <Settings2 size={14} /> },
+  ]
+
+  return (
+    <div style={{
+      maxWidth: '1100px', width: '100%', margin: '0 auto', boxSizing: 'border-box',
+      padding: isMobile ? '12px' : '24px 20px',
+      display: 'flex', flexDirection: 'column', gap: isMobile ? '14px' : '18px',
+    }}>
+      {/* HEADER */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{
+            width: '36px', height: '36px', borderRadius: '10px', flexShrink: 0,
+            background: `${FIN_ACCENT}12`, border: `1px solid ${FIN_ACCENT}40`,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}>
+            <Landmark size={18} color={FIN_ACCENT} />
+          </div>
+          <div>
+            <h1 style={{ fontSize: isMobile ? '16px' : '18px', fontWeight: 600, margin: 0 }}>Finanzas</h1>
+            <p style={{ fontSize: '12px', color: 'var(--muted)', margin: '2px 0 0' }}>Tus gastos, ingresos y tasas del día</p>
+          </div>
+        </div>
+        {data && !data.missingTables && (
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <Button size="md" icon={<Minus size={14} />} onClick={() => setModal({ kind: 'expense' })} style={{ background: EXPENSE_COLOR, color: '#0A0E1A' }}>
+              Gasto
+            </Button>
+            <Button size="md" icon={<Plus size={14} />} onClick={() => setModal({ kind: 'income' })} style={{ background: INCOME_COLOR, color: '#0A0E1A' }}>
+              Ingreso
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {settings && (
+        <RatesBar rates={rates} settings={settings} loading={ratesLoading} error={ratesError} isMobile={isMobile}
+          onRefresh={refresh} onEditCustom={() => selectTab('settings')} />
+      )}
+
+      {loading ? (
+        <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--dim)', fontFamily: 'var(--font-mono)', fontSize: '13px' }}>Cargando…</div>
+      ) : !data ? (
+        <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--muted)', fontSize: '13px' }}>Inicia sesión para ver tus finanzas.</div>
+      ) : data.missingTables ? (
+        <section style={{ ...cardStyle(isMobile), display: 'flex', gap: '12px', alignItems: 'flex-start', borderColor: '#FFB80055' }}>
+          <Database size={20} color="var(--amber)" style={{ flexShrink: 0 }} />
+          <div style={{ fontSize: '13px', lineHeight: 1.5 }}>
+            <strong>Falta preparar la base de datos.</strong> Copia el contenido de <code>supabase/finance.sql</code> y ejecútalo en el editor SQL de Supabase. Luego recarga esta página.
+          </div>
+        </section>
+      ) : (
+        <>
+          <nav role="tablist" style={{
+            display: 'flex', gap: '6px', overflowX: 'auto', padding: '4px',
+            background: 'var(--surface)', border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-md)', scrollbarWidth: 'none',
+          }}>
+            {TABS.map(t => {
+              const active = t.id === tab
+              return (
+                <button key={t.id} role="tab" aria-selected={active} onClick={() => selectTab(t.id)} style={{
+                  flex: isMobile ? '1 0 auto' : 1,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px',
+                  padding: isMobile ? '8px 12px' : '9px 14px',
+                  borderRadius: 'var(--radius-sm)', cursor: 'pointer', whiteSpace: 'nowrap',
+                  fontSize: '13px', fontWeight: active ? 600 : 500,
+                  color: active ? FIN_ACCENT : 'var(--muted)',
+                  background: active ? '#ffffff0a' : 'transparent',
+                  border: `1px solid ${active ? 'var(--border)' : 'transparent'}`,
+                  boxShadow: active ? `inset 0 -2px 0 ${FIN_ACCENT}` : 'none',
+                  transition: 'all var(--transition)',
+                }}>
+                  {t.icon}{t.label}
+                  {!!t.count && (
+                    <span style={{
+                      minWidth: '20px', padding: '1px 6px', borderRadius: '10px', boxSizing: 'border-box',
+                      fontSize: '11px', fontFamily: 'var(--font-mono)', textAlign: 'center',
+                      background: active ? `${FIN_ACCENT}22` : '#ffffff0d', color: active ? FIN_ACCENT : 'var(--muted)',
+                    }}>{t.count}</span>
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+
+          {(tab === 'movements' || tab === 'reports') && (
+            <>
+              <FinanceFiltersBar filters={filters} onChange={setFilters} categories={categories} isMobile={isMobile} baseSymbol={base === 'USD' ? '$' : 'Bs'} />
+              {base === 'VES' && (
+                <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '12px', color: 'var(--muted)', cursor: 'pointer', marginTop: '-6px' }}>
+                  <input type="checkbox" checked={atToday} onChange={e => setAtToday(e.target.checked)} />
+                  Calcular los bolívares a la tasa de hoy (en vez de la tasa del día de cada movimiento)
+                </label>
+              )}
+            </>
+          )}
+
+          {tab === 'summary' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: isMobile ? '10px' : '16px' }}>
+              <KpiGrid isMobile={isMobile} items={[
+                { label: 'Ingresos del mes', value: fmt(monthT.income), color: INCOME_COLOR },
+                { label: 'Gastos del mes', value: fmt(monthT.expense), color: EXPENSE_COLOR },
+                { label: 'Balance del mes', value: fmt(monthT.balance), color: monthT.balance >= 0 ? INCOME_COLOR : EXPENSE_COLOR,
+                  hint: monthT.income ? `Ahorras el ${monthT.savingsPct}%` : undefined },
+                { label: 'Hoy', value: `−${fmt(todayT.expense)}`, color: FIN_ACCENT,
+                  hint: todayT.income ? `+${fmt(todayT.income)} ingresos` : `${todayT.count} movimientos` },
+              ]} />
+              <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1.2fr)', gap: isMobile ? '10px' : '16px', alignItems: 'start' }}>
+                <ReportPanel title="Alertas y consejos" icon={<Bell size={14} />} color="var(--amber)" isMobile={isMobile}>
+                  <AlertsPanel alerts={alerts} />
+                  {txs.length > 0 && (
+                    <p style={{ margin: '12px 0 0', fontSize: '11px', color: 'var(--muted)' }}>
+                      Balance total histórico: <strong style={{ color: allT.balance >= 0 ? INCOME_COLOR : EXPENSE_COLOR, fontFamily: 'var(--font-mono)' }}>{fmt(allT.balance)}</strong>
+                    </p>
+                  )}
+                </ReportPanel>
+                <ReportPanel title="Últimos movimientos" icon={<Clock size={14} />} color={FIN_ACCENT} isMobile={isMobile}>
+                  {txs.length ? (
+                    <>
+                      <TransactionList txs={txs.slice(0, 8)} limit={8} categories={categories} valueOf={valueOf} base={base} isMobile={isMobile}
+                        onEdit={t => setModal({ kind: t.kind, tx: t })} />
+                      <button type="button" onClick={() => selectTab('movements')} style={{
+                        marginTop: '10px', width: '100%', padding: '8px', borderRadius: 'var(--radius-sm)', cursor: 'pointer',
+                        background: 'transparent', border: '1px solid var(--border)', color: 'var(--muted)', fontSize: '12px',
+                      }}>Ver todos los movimientos</button>
+                    </>
+                  ) : (
+                    <p style={{ fontSize: '13px', color: 'var(--muted)', margin: 0, lineHeight: 1.5 }}>
+                      Aún no hay movimientos. Usa los botones <strong style={{ color: EXPENSE_COLOR }}>Gasto</strong> e <strong style={{ color: INCOME_COLOR }}>Ingreso</strong> para empezar.
+                    </p>
+                  )}
+                </ReportPanel>
+              </div>
+            </div>
+          )}
+
+          {tab === 'movements' && (
+            <section style={cardStyle(isMobile)}>
+              {filtered.length > 0 && (() => {
+                const t = totals(filtered, valueOf)
+                return (
+                  <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '12px', fontFamily: 'var(--font-mono)', marginBottom: '14px' }}>
+                    <span style={{ color: INCOME_COLOR }}>+{fmt(t.income)}</span>
+                    <span style={{ color: EXPENSE_COLOR }}>−{fmt(t.expense)}</span>
+                    <span>= {fmt(t.balance)}</span>
+                    <span style={{ color: 'var(--muted)' }}>{t.count} movimientos</span>
+                  </div>
+                )
+              })()}
+              <TransactionList txs={filtered} categories={categories} valueOf={valueOf} base={base} isMobile={isMobile}
+                onEdit={t => setModal({ kind: t.kind, tx: t })}
+                onDuplicate={t => setModal({ kind: t.kind, copyOf: t })}
+                onDelete={handleDelete} />
+            </section>
+          )}
+
+          {tab === 'reports' && (
+            <ReportsTab txs={filtered} categories={categories} filters={filters} valueOf={valueOf} base={base} snapshots={data.snapshots} isMobile={isMobile} />
+          )}
+
+          {tab === 'budgets' && (
+            <BudgetsTab categories={categories} txs={txs} isMobile={isMobile} onSetBudget={handleSetBudget} />
+          )}
+
+          {tab === 'settings' && settings && (
+            <SettingsTab settings={settings} categories={categories} rates={rates} isMobile={isMobile}
+              onSaveSettings={handleSaveSettings} onSaveCategory={handleSaveCategory} onArchive={handleArchive} />
+          )}
+        </>
+      )}
+
+      {modal && settings && (
+        <TransactionModal
+          initialKind={modal.kind} tx={modal.tx} copyOf={modal.copyOf}
+          categories={categories} rates={rates} settings={settings} savingsGoals={goals}
+          onSubmit={handleSubmitTx} onClose={() => setModal(null)}
+        />
+      )}
+
+      {notice && (
+        <div role="status" style={{
+          position: 'fixed', bottom: isMobile ? '84px' : '24px', left: '50%', transform: 'translateX(-50%)', zIndex: 10002,
+          background: 'var(--surface)', border: `1px solid ${FIN_ACCENT}66`, borderRadius: 'var(--radius-md)',
+          padding: '10px 16px', fontSize: '13px', boxShadow: `0 0 24px ${FIN_ACCENT}33`, maxWidth: 'calc(100vw - 32px)',
+        }}>
+          {notice}
+        </div>
+      )}
+    </div>
+  )
+}

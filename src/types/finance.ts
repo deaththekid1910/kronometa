@@ -1,0 +1,83 @@
+export type TxKind     = 'income' | 'expense'
+export type Currency   = 'VES' | 'USD' | 'EUR' | 'USDT'
+export type RateSource = 'bcv_usd' | 'bcv_eur' | 'binance' | 'custom'
+export type PayMethod  = 'efectivo' | 'pago_movil' | 'transferencia' | 'zelle' | 'binance' | 'tarjeta' | 'otro'
+export type BaseCurrency = 'USD' | 'VES'
+
+// Lo que devuelve /api/rates (Bs por 1 unidad)
+export interface RatesPayload {
+  bcv_usd: number | null
+  bcv_eur: number | null
+  binance: { buy: number | null; sell: number | null; avg: number | null }
+  bcv_date: string | null           // fecha valor publicada por el BCV
+  updated_at: string                // cuándo se consultaron las fuentes
+  stale: { bcv: boolean; binance: boolean }   // true = falló la fuente y es el último valor bueno
+}
+
+export interface FinanceSettings {
+  user_id: string
+  base_currency: BaseCurrency
+  default_rate_source: RateSource
+  custom_rate: number | null
+  custom_rate_label: string
+  updated_at?: string
+}
+
+export interface FinanceCategory {
+  id: string
+  user_id: string
+  name: string
+  kind: TxKind
+  icon: string
+  color: string
+  monthly_budget: number | null     // en $
+  archived: boolean
+  created_at: string
+}
+
+export interface FinanceTransaction {
+  id: string
+  user_id: string
+  kind: TxKind
+  amount: number
+  currency: Currency
+  rate_source: RateSource
+  rate: number                      // Bs por 1 unidad de `currency`
+  usd_rate: number                  // Bs por 1 $ usado para `amount_usd`
+  amount_ves: number
+  amount_usd: number
+  category_id: string | null
+  description: string | null
+  date: string                      // 'YYYY-MM-DD'
+  payment_method: PayMethod
+  savings_goal_id: string | null
+  created_at: string
+}
+
+export interface RateSnapshot {
+  date: string
+  bcv_usd: number | null
+  bcv_eur: number | null
+  binance: number | null
+}
+
+export interface FinanceFilters {
+  kind: 'all' | TxKind
+  categories: string[]              // vacío = todas · 'none' = sin categoría
+  from: string                      // 'YYYY-MM-DD' o ''
+  to: string
+  currency: 'all' | Currency
+  method: 'all' | PayMethod
+  search: string
+  min: string
+  max: string
+}
+
+export type AlertLevel = 'danger' | 'warning' | 'info' | 'success'
+
+export interface FinanceAlert {
+  id: string
+  level: AlertLevel
+  title: string
+  detail: string
+}

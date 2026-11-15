@@ -290,7 +290,7 @@ export default function FinancePage() {
     { id: 'summary',   label: 'Resumen',      icon: <LayoutGrid size={14} /> },
     { id: 'movements', label: 'Movimientos',  icon: <List size={14} />, count: filtered.length },
     { id: 'reports',   label: 'Reportes',     icon: <BarChart2 size={14} /> },
-    { id: 'bank',      label: 'Cuentas',      icon: <Building2 size={14} /> },
+    { id: 'bank',      label: 'Bancos',       icon: <Building2 size={14} /> },
     { id: 'budgets',   label: 'Presupuestos', icon: <Wallet size={14} />, count: alerts.filter(a => a.id.startsWith('budget')).length },
     { id: 'settings',  label: 'Ajustes',      icon: <Settings2 size={14} /> },
   ]

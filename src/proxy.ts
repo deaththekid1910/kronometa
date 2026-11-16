@@ -4,11 +4,15 @@ import { NextResponse, type NextRequest } from 'next/server'
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
 
-  // RUTAS PÚBLICAS — no requieren autenticación
-  const publicRoutes = ['/', '/login', '/register']
-  if (publicRoutes.includes(pathname)) {
+  // /api/push/dispatch lo llama pg_cron sin cookies; se protege con CRON_SECRET
+  if (pathname === '/api/push/dispatch') {
     return NextResponse.next({ request })
   }
+
+  // RUTAS PÚBLICAS — no requieren autenticación. Igual se consulta la sesión:
+  // la app instalada abre en "/", y con sesión activa debe ir directo al panel
+  // en vez de mostrar la portada con "Iniciar sesión".
+  const publicRoutes = ['/', '/login', '/register']
 
   let supabaseResponse = NextResponse.next({ request })
 
@@ -35,14 +39,26 @@ export async function proxy(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
 
-  // Si está autenticado e intenta ir a login/register → dashboard
-  if (user && (pathname === '/login' || pathname === '/register')) {
-    return NextResponse.redirect(new URL('/dashboard', request.url))
+  // Redirige conservando las cookies de sesión renovadas por getUser(); si se
+  // pierden, el token refrescado no llega al navegador y la sesión se cae.
+  const redirectTo = (path: string) => {
+    const res = NextResponse.redirect(new URL(path, request.url))
+    supabaseResponse.cookies.getAll().forEach(c => res.cookies.set(c))
+    return res
+  }
+
+  // Si está autenticado e intenta ir a la portada, login o register → dashboard
+  if (user && publicRoutes.includes(pathname)) {
+    return redirectTo('/dashboard')
+  }
+
+  if (!user && publicRoutes.includes(pathname)) {
+    return supabaseResponse
   }
 
   // Si NO está autenticado e intenta acceder a rutas protegidas → login
   if (!user) {
-    return NextResponse.redirect(new URL('/login', request.url))
+    return redirectTo('/login')
   }
 
   return supabaseResponse

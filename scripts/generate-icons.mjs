@@ -58,14 +58,35 @@ function save(path, buf) {
 mkdirSync(join('public', 'icons'), { recursive: true })
 mkdirSync(join('public', 'brand'), { recursive: true })
 
-// 1. Iconos de la PWA (instalación en PC / Android) — emblema completo
+// 1. Iconos de la PWA (instalación en PC / Android) — emblema completo,
+//    recortado en círculo con fondo transparente (sin cuadro alrededor)
 for (const size of [72, 96, 128, 144, 152, 180, 192, 384, 512]) {
-  save(join('public', 'icons', `icon-${size}x${size}.png`), render(size, EMBLEM))
+  save(join('public', 'icons', `icon-${size}x${size}.png`), render(size, EMBLEM, { rounded: true }))
 }
 
-// 2. Maskable: el emblema dentro de la zona segura (80%) para máscaras circulares
-save(join('public', 'icons', 'manifest-icon-192.maskable.png'), render(192, EMBLEM, { scale: 0.8 }))
-save(join('public', 'icons', 'manifest-icon-512.maskable.png'), render(512, EMBLEM, { scale: 0.8 }))
+// 2. Maskable (Android): el círculo del emblema ocupa el 84% para que llene
+//    la máscara circular del lanzador sin dejar un anillo de fondo oscuro.
+save(join('public', 'icons', 'manifest-icon-192.maskable.png'), render(192, EMBLEM, { scale: 0.84 }))
+save(join('public', 'icons', 'manifest-icon-512.maskable.png'), render(512, EMBLEM, { scale: 0.84 }))
+
+// 2b. Badge monocromo para la barra de estado de Android (solo usa el canal
+//     alfa): anillo + "K" en blanco sobre transparente.
+{
+  const size = 96
+  const c = createCanvas(size, size)
+  const ctx = c.getContext('2d')
+  ctx.strokeStyle = '#fff'
+  ctx.lineWidth = 7
+  ctx.beginPath()
+  ctx.arc(size / 2, size / 2, size / 2 - 6, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.fillStyle = '#fff'
+  ctx.font = 'bold 58px Arial'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('K', size / 2, size / 2 + 3)
+  save(join('public', 'icons', 'badge-96.png'), c.toBuffer('image/png'))
+}
 
 // 3. Apple touch icon (iOS redondea las esquinas por su cuenta)
 save(join('public', 'icons', 'apple-icon-180.png'), render(180, EMBLEM))

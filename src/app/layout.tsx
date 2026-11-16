@@ -15,10 +15,10 @@ export const metadata: Metadata = {
   icons: {
     icon: [
       { url: '/favicon.ico', sizes: '16x16 32x32 48x48' },
-      { url: '/icons/favicon-32x32.png', sizes: '32x32', type: 'image/png' },
-      { url: '/icons/icon-192x192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/favicon-32x32.png?v=2', sizes: '32x32', type: 'image/png' },
+      { url: '/icons/icon-192x192.png?v=2', sizes: '192x192', type: 'image/png' },
     ],
-    apple: '/icons/apple-icon-180.png',
+    apple: '/icons/apple-icon-180.png?v=2',
   },
   appleWebApp: {
     capable: true,

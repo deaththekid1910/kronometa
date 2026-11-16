@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kronometa-v3'
+const CACHE_NAME = 'kronometa-v4'
 
 const STATIC_ASSETS = [
   '/',
@@ -26,6 +26,30 @@ self.addEventListener('activate', (event) => {
     )
   )
   self.clients.claim()
+})
+
+// Push del servidor → muestra la notificación aunque la app esté cerrada
+self.addEventListener('push', (event) => {
+  let data = {}
+  try {
+    data = event.data ? event.data.json() : {}
+  } catch {
+    data = { body: event.data ? event.data.text() : '' }
+  }
+
+  const title = data.title || 'KronoMeta'
+  const options = {
+    body:  data.body || '',
+    icon:  '/icons/icon-192x192.png',
+    badge: '/icons/badge-96.png',
+    tag:   data.tag || undefined,
+    requireInteraction: !!data.urgent,
+    vibrate: data.urgent ? [300, 120, 300, 120, 300] : [200, 100, 200],
+    timestamp: Date.now(),
+    data: { url: data.url || '/dashboard' },
+  }
+
+  event.waitUntil(self.registration.showNotification(title, options))
 })
 
 // Clic en una notificación → enfoca/abre la app en la URL indicada

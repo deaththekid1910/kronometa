@@ -1,11 +1,13 @@
 import { createClient } from '@/lib/supabase'
-import { AppNotification } from '@/store/notificationStore'
+import type { AppNotification } from '@/store/notificationStore'
+import type { SupabaseClient } from '@supabase/supabase-js'
 
 export async function fetchNotifications(
   userId: string,
-  daysBefore = 3
+  daysBefore = 3,
+  client?: SupabaseClient,  // el servidor (push) pasa su propio cliente
 ): Promise<AppNotification[]> {
-  const supabase = createClient()
+  const supabase = client ?? createClient()
   const notifs: AppNotification[] = []
   const now     = new Date()
   const today   = now.toISOString().split('T')[0]

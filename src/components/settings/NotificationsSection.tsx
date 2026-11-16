@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase'
 import { Bell, Clock, Calendar, Repeat2, Trophy, CheckCircle, Plus, X, Volume2 } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import { showAppNotification } from '@/lib/pushNotify'
+import { ensurePushSubscription } from '@/lib/pushSubscribe'
 import { playNotificationSound, unlockAudio } from '@/lib/notificationSound'
 
 interface NotifTime {
@@ -71,6 +72,7 @@ export default function NotificationsSection({ userId }: Props) {
   const [saved,    setSaved]    = useState(false)
   const [testing,  setTesting]  = useState(false)
   const [testResult, setTestResult] = useState<'ok' | 'no-permission' | null>(null)
+  const [pushInfo,   setPushInfo]   = useState<string | null>(null)
 
   useEffect(() => { loadSettings() }, [userId])
 
@@ -146,6 +148,7 @@ export default function NotificationsSection({ userId }: Props) {
   async function handleTest() {
     setTesting(true)
     setTestResult(null)
+    setPushInfo(null)
     unlockAudio()
     playNotificationSound()
 
@@ -153,12 +156,34 @@ export default function NotificationsSection({ userId }: Props) {
       if (Notification.permission !== 'granted') {
         setTestResult('no-permission')
       } else {
-        await showAppNotification('KronoMeta · 🔔 Prueba', {
-          body: 'Si ves esto y escuchaste el sonido, las alarmas funcionan.',
-          icon: '/icons/icon-192x192.png',
-          badge: '/icons/icon-72x72.png',
-          tag: 'kronometa-test',
-        })
+        // Prueba real: el servidor envía un push a TODOS tus dispositivos
+        // (llega aunque la app esté cerrada en ellos).
+        const setup = await ensurePushSubscription()
+        let sent = 0
+        if (setup === 'ok') {
+          try {
+            const res  = await fetch('/api/push/test', { method: 'POST' })
+            const data = await res.json()
+            sent = data.sent || 0
+            setPushInfo(res.ok
+              ? `Push enviado a ${sent} dispositivo${sent === 1 ? '' : 's'}.`
+              : `El servidor no pudo enviar el push: ${data.error || res.status}`)
+          } catch {
+            setPushInfo('No se pudo contactar al servidor para el push.')
+          }
+        } else {
+          setPushInfo(setup === 'unsupported'
+            ? 'Este navegador no admite push con la app cerrada (en iPhone instala la app en la pantalla de inicio).'
+            : 'No se pudo registrar este dispositivo para push.')
+        }
+        if (sent === 0) {
+          await showAppNotification('KronoMeta · 🔔 Prueba', {
+            body: 'Si ves esto y escuchaste el sonido, las alarmas funcionan.',
+            icon: '/icons/icon-192x192.png',
+            badge: '/icons/badge-96.png',
+            tag: 'kronometa-test',
+          })
+        }
         setTestResult('ok')
       }
     } else {
@@ -537,6 +562,7 @@ export default function NotificationsSection({ userId }: Props) {
             borderRadius: 'var(--radius-sm)', fontSize: '12px', color: 'var(--green)',
           }}>
             ✓ Sonido y notificación enviados. Si no escuchaste/viste nada, revisa el volumen del sistema y que el navegador tenga permitidas las notificaciones para este sitio.
+            {pushInfo && <div style={{ marginTop: '6px', color: 'var(--text-secondary, #94A3B8)' }}>{pushInfo}</div>}
           </div>
         )}
         {testResult === 'no-permission' && (

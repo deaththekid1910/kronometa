@@ -6,6 +6,7 @@ import { fetchNotifications } from '@/lib/notifications'
 import { localToday } from '@/lib/dailyTasks'
 import { useNotificationStore } from '@/store/notificationStore'
 import { showAppNotification } from '@/lib/pushNotify'
+import { ensurePushSubscription } from '@/lib/pushSubscribe'
 import {
   playNotificationSound,
   playUrgentSound,
@@ -81,6 +82,9 @@ export default function PushNotificationSetup() {
     if (typeof window === 'undefined') return
     if ('Notification' in window) {
       setPermission(Notification.permission)
+      // Con permiso ya concedido, registra/refresca el push del servidor
+      // (avisos con la app cerrada).
+      if (Notification.permission === 'granted') ensurePushSubscription()
       if (Notification.permission === 'default') {
         // Muestra el banner después de 5 segundos
         setTimeout(() => setShowBanner(true), 5000)
@@ -114,6 +118,7 @@ export default function PushNotificationSetup() {
     const result = await Notification.requestPermission()
     setPermission(result)
     setShowBanner(false)
+    if (result === 'granted') ensurePushSubscription()
   }
 
   async function checkSchedule() {
@@ -180,7 +185,7 @@ export default function PushNotificationSetup() {
             await showAppNotification('KronoMeta · 🔄 Tarea recurrente', {
               body:   `"${rt.title}" · pendiente de hoy`,
               icon:   '/icons/icon-192x192.png',
-              badge:  '/icons/icon-72x72.png',
+              badge:  '/icons/badge-96.png',
               tag:    `rt-${rt.id}-${scheduledTime}`,
               url:    `/goals/${rt.goal_id}`,
             })
@@ -210,7 +215,7 @@ export default function PushNotificationSetup() {
           await showAppNotification('KronoMeta · ✅ Tarea diaria', {
             body:   `"${dt.title}" · es hora`,
             icon:   '/icons/icon-192x192.png',
-            badge:  '/icons/icon-72x72.png',
+            badge:  '/icons/badge-96.png',
             tag:    `dt-${dt.id}-${scheduledTime}`,
             url:    '/daily',
           })
@@ -248,7 +253,7 @@ export default function PushNotificationSetup() {
             await showAppNotification('KronoMeta · ↺ Hábito', {
               body:   `"${h.title}" · es hora`,
               icon:   '/icons/icon-192x192.png',
-              badge:  '/icons/icon-72x72.png',
+              badge:  '/icons/badge-96.png',
               tag:    `hab-${h.id}-${scheduledTime}`,
               url:    `/habits/${h.id}`,
             })
@@ -280,7 +285,7 @@ export default function PushNotificationSetup() {
             await showAppNotification('KronoMeta · ⏰ Horario', {
               body:   `"${sb.title}" · es hora de iniciar`,
               icon:   '/icons/icon-192x192.png',
-              badge:  '/icons/icon-72x72.png',
+              badge:  '/icons/badge-96.png',
               tag:    `sb-${sb.id}-start-${startTime}`,
               url:    '/schedule',
             })
@@ -297,7 +302,7 @@ export default function PushNotificationSetup() {
             await showAppNotification('KronoMeta · 🏁 Horario', {
               body:   `"${sb.title}" · hora de terminar`,
               icon:   '/icons/icon-192x192.png',
-              badge:  '/icons/icon-72x72.png',
+              badge:  '/icons/badge-96.png',
               tag:    `sb-${sb.id}-end-${endTime}`,
               url:    '/schedule',
             })
@@ -349,7 +354,7 @@ export default function PushNotificationSetup() {
     await showAppNotification(`KronoMeta · ${title}`, {
       body,
       icon:  '/icons/icon-192x192.png',
-      badge: '/icons/icon-72x72.png',
+      badge: '/icons/badge-96.png',
       tag:   'kronometa-daily',  // mismo tag = reemplaza la anterior
       url:   '/dashboard',
     })

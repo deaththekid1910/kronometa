@@ -36,6 +36,7 @@
     "react-dom": "19.2.4",
     "recharts": "^3.8.1",
     "tailwind-merge": "^3.6.0",
+    "web-push": "^4.0.0",
     "zustand": "^5.0.13"
   },
   "devDependencies": {
@@ -43,6 +44,7 @@
     "@types/node": "^20.19.41",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/web-push": "^3.6.4",
     "canvas": "^3.2.3",
     "eslint": "^9",
     "eslint-config-next": "16.2.6",

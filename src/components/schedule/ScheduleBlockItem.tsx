@@ -13,6 +13,7 @@ interface Props {
   showStatus?: boolean         // resalta now/próximo (solo en la vista de "Hoy")
   onUpdate: (block: ScheduleBlock) => void
   onDelete: (id: string) => void
+  extra?: React.ReactNode      // contenido adicional (p. ej. «¿lo cumpliste?»)
 }
 
 const STATUS_META: Record<BlockStatus, { label: string; color: string } | null> = {
@@ -21,7 +22,7 @@ const STATUS_META: Record<BlockStatus, { label: string; color: string } | null> 
   past:     null,
 }
 
-export default function ScheduleBlockItem({ block, showStatus, onUpdate, onDelete }: Props) {
+export default function ScheduleBlockItem({ block, showStatus, onUpdate, onDelete, extra }: Props) {
   const [loading,    setLoading]    = useState(false)
   const [confirmDel, setConfirmDel] = useState(false)
   const [showEdit,   setShowEdit]   = useState(false)
@@ -110,6 +111,8 @@ export default function ScheduleBlockItem({ block, showStatus, onUpdate, onDelet
             )}
           </div>
         </div>
+
+        {extra}
 
         {/* PIE: días, duración y alarma · acciones */}
         <ItemFooter

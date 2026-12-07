@@ -3,12 +3,12 @@
 // constructor clásico en escritorio.
 export async function showAppNotification(
   title: string,
-  options: NotificationOptions & { url?: string }
+  options: NotificationOptions & { url?: string; actions?: { action: string; title: string }[]; ask?: { b: string; d: string; t?: string } }
 ) {
   if (typeof window === 'undefined') return
   if (!('Notification' in window) || Notification.permission !== 'granted') return
 
-  const { url, ...rest } = options
+  const { url, ask, ...rest } = options
   try {
     if ('serviceWorker' in navigator) {
       // `serviceWorker.ready` nunca resuelve si el registro falló (p.ej. origen
@@ -18,7 +18,7 @@ export async function showAppNotification(
         new Promise<null>(resolve => setTimeout(() => resolve(null), 2000)),
       ])
       if (reg) {
-        await reg.showNotification(title, { ...rest, data: { url } })
+        await reg.showNotification(title, { ...rest, data: { url, ask } } as NotificationOptions)
         return
       }
     }

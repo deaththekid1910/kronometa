@@ -6,6 +6,7 @@ import { fetchNotifications } from '@/lib/notifications'
 import { localToday } from '@/lib/dailyTasks'
 import { useNotificationStore } from '@/store/notificationStore'
 import { showAppNotification } from '@/lib/pushNotify'
+import { ASK_ACTIONS, askDateFor, askUrl } from '@/lib/scheduleAsk'
 import { ensurePushSubscription } from '@/lib/pushSubscribe'
 import {
   playNotificationSound,
@@ -274,6 +275,12 @@ export default function PushNotificationSetup() {
         .eq('notify', true)
         .contains('days_of_week', [dow])
 
+      // Si el aviso pregunta «¿lo cumpliste?», lleva botones Sí/No y abre la pregunta
+      const askOpts = (sb: { id: string; title: string; start_time: string; end_time?: string | null }, kind: 'start' | 'end') => {
+        const d = askDateFor(sb, kind, localDateKey())
+        return d ? { url: askUrl(sb.id, d), actions: ASK_ACTIONS, ask: { b: sb.id, d, t: sb.title } } : {}
+      }
+
       for (const sb of scheduleBlocks || []) {
         // ── Alarma de INICIO ──
         const startTime = (sb.start_time || '').slice(0, 5)
@@ -288,6 +295,7 @@ export default function PushNotificationSetup() {
               badge:  '/icons/badge-96.png',
               tag:    `sb-${sb.id}-start-${startTime}`,
               url:    '/schedule',
+              ...askOpts(sb, 'start'),
             })
           }
         }
@@ -305,6 +313,7 @@ export default function PushNotificationSetup() {
               badge:  '/icons/badge-96.png',
               tag:    `sb-${sb.id}-end-${endTime}`,
               url:    '/schedule',
+              ...askOpts(sb, 'end'),
             })
           }
         }

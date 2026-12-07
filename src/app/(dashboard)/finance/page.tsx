@@ -10,10 +10,12 @@ import {
   FinanceData, CategoryInput, loadFinance, createTransaction, updateTransaction, deleteTransaction,
   createCategory, updateCategory, deleteCategory, saveSettings, saveSnapshot, applyFilters, valueGetter, totals, financeAlerts,
   emptyFilters, monthRange, rateValue, usdSource, fmtCurrency, round2, FIN_ACCENT, INCOME_COLOR, EXPENSE_COLOR,
+  convert, defaultSourceFor,
   BankInput, saveBank, archiveBank, addAdjustment, deleteAdjustment, normBank, linkTransactions, RANGE_PRESETS, presetRange, methodLabel, totalsByCurrency,
 } from '@/lib/finance'
 import { loadSavings, addContribution, adjustBalance, updateSavingsGoal, SAVINGS_GOAL_XP } from '@/lib/savings'
 import { localDateKey } from '@/lib/dates'
+import type { DebtPayment, FinanceDebt, PayMethod } from '@/types/finance'
 import type { BankAccount, BankAdjustment, FinanceCategory, FinanceFilters, FinanceSettings, FinanceTransaction, RatesPayload, TxKind } from '@/types/finance'
 import type { SavingsGoalWithProgress } from '@/types/savings'
 import Button from '@/components/ui/Button'
@@ -31,13 +33,16 @@ import CategoriesTab from '@/components/finance/CategoriesTab'
 import HistoryTab from '@/components/finance/HistoryTab'
 import ResultsTab from '@/components/finance/ResultsTab'
 import { cardStyle } from '@/components/finance/ui'
+import FinanceTabs from '@/components/finance/FinanceTabs'
+import DebtsTab, { DebtPayInput } from '@/components/finance/DebtsTab'
+import { DebtsData, DebtInput, loadDebts, saveDebt, deleteDebt, setDebtStatus, addDebtPayment, deleteDebtPayment, debtProgress } from '@/lib/financeDebts'
 import {
   Landmark, Plus, Minus, LayoutGrid, List, BarChart2, Wallet, Settings2, Database, Bell, Clock, Building2, FileSpreadsheet, FileText,
-  Tags, History, Scale,
+  Tags, History, Scale, HandCoins,
 } from 'lucide-react'
 
-type Tab = 'summary' | 'movements' | 'reports' | 'results' | 'history' | 'categories' | 'bank' | 'budgets' | 'settings'
-const TAB_IDS: Tab[] = ['summary', 'movements', 'reports', 'results', 'history', 'categories', 'bank', 'budgets', 'settings']
+type Tab = 'summary' | 'movements' | 'reports' | 'results' | 'history' | 'categories' | 'bank' | 'debts' | 'budgets' | 'settings'
+const TAB_IDS: Tab[] = ['summary', 'movements', 'reports', 'results', 'history', 'categories', 'bank', 'debts', 'budgets', 'settings']
 // Movimientos arranca mostrando todo el historial; Reportes sigue en el mes actual
 const allTimeFilters = (): FinanceFilters => ({ ...emptyFilters(), from: '', to: '' })
 const TAB_KEY = 'kronometa.finance.tab'
@@ -56,6 +61,7 @@ export default function FinancePage() {
   const [exporting, setExporting] = useState<'' | 'xlsx' | 'pdf'>('')
   const [modal,   setModal]   = useState<TxModal | null>(null)
   const [notice,  setNotice]  = useState('')
+  const [debts,   setDebts]   = useState<DebtsData>({ debts: [], payments: [], missing: false })
 
   const addXP    = useXPStore(s => s.addXP)
   const isMobile = useBreakpoint() === 'mobile'
@@ -91,6 +97,7 @@ export default function FinancePage() {
       setUserId(user.id)
       const [d] = await Promise.all([loadFinance(user.id), reloadGoals(user.id).catch(() => {})])
       setData(d)
+      loadDebts(user.id).then(setDebts).catch(() => {})
       setLoading(false)
     })()
   }, [reloadGoals])
@@ -251,6 +258,77 @@ export default function FinancePage() {
     setData(d => d && ({ ...d, adjustments: d.adjustments.filter(x => x.id !== a.id) }))
   }
 
+  // ── Deudas ──
+  async function handleSaveDebt(d: DebtInput, id?: string): Promise<string | null> {
+    const { data: saved, error } = await saveDebt(userId, d, id)
+    if (error || !saved) return 'No se pudo guardar la deuda. ¿Ejecutaste supabase/finance_debts.sql?'
+    // Al editar el monto, el estado pagada/abierta se recalcula
+    const pending = debtProgress(saved, debts.payments).pending
+    let final = saved
+    if (id && saved.status === 'paid' && pending > 0) final = (await setDebtStatus(saved.id, 'open')).data ?? saved
+    if (id && saved.status === 'open' && pending <= 0 && debts.payments.some(p => p.debt_id === saved.id)) final = (await setDebtStatus(saved.id, 'paid')).data ?? saved
+    setDebts(s => ({ ...s, debts: s.debts.some(x => x.id === final.id) ? s.debts.map(x => (x.id === final.id ? final : x)) : [...s.debts, final] }))
+    flash(id ? 'Deuda actualizada' : `Deuda "${final.name}" registrada`)
+    return null
+  }
+
+  async function handleDeleteDebt(d: FinanceDebt) {
+    const { error } = await deleteDebt(d.id)
+    if (error) { flash('No se pudo borrar la deuda.'); return }
+    setDebts(s => ({ ...s, debts: s.debts.filter(x => x.id !== d.id), payments: s.payments.filter(p => p.debt_id !== d.id) }))
+    flash(`Deuda "${d.name}" borrada`)
+  }
+
+  // Un abono es un gasto normal (mueve el saldo de la cuenta) enlazado a la deuda
+  async function handlePayDebt(debt: FinanceDebt, p: DebtPayInput): Promise<string | null> {
+    if (!settings) return 'Cargando ajustes…'
+    const acc = data?.banks.find(b => b.id === p.accountId)
+    const source = defaultSourceFor(debt.currency, settings)
+    const conv = convert(p.amount, debt.currency, source, rates, settings)
+    if (typeof conv === 'string') return conv
+    const method: PayMethod = acc?.methods[0] ?? (debt.currency === 'VES' ? 'efectivo_bs' : 'efectivo_usd')
+    const { data: tx, error } = await createTransaction(userId, {
+      kind: 'expense', amount: p.amount, currency: debt.currency, rate_source: source, ...conv,
+      category_id: debt.category_id, description: `Abono a deuda: ${debt.name}${p.note ? ` · ${p.note}` : ''}`,
+      date: p.date, payment_method: method, savings_goal_id: null, bank_account_id: acc?.id ?? null,
+    })
+    if (error || !tx) return 'No se pudo registrar el gasto del abono. Inténtalo de nuevo.'
+    const { data: pay, error: pErr } = await addDebtPayment(userId, {
+      debt_id: debt.id, amount: p.amount, account_id: acc?.id ?? null, transaction_id: tx.id, date: p.date, note: p.note || null,
+    })
+    if (pErr || !pay) {
+      await deleteTransaction(tx.id)
+      return 'No se pudo registrar el abono. ¿Ejecutaste supabase/finance_debts.sql?'
+    }
+    upsertLocal(tx)
+    const payments = [pay, ...debts.payments]
+    let final = debt
+    if (debtProgress(debt, payments).pending <= 0) final = (await setDebtStatus(debt.id, 'paid')).data ?? { ...debt, status: 'paid' }
+    setDebts(s => ({ ...s, payments, debts: s.debts.map(x => (x.id === final.id ? final : x)) }))
+    flash(final.status === 'paid' ? `🎉 ¡Deuda "${debt.name}" pagada por completo!` : `Abono de ${fmtCurrency(p.amount, debt.currency)} registrado`)
+    return null
+  }
+
+  async function handleDeleteDebtPayment(debt: FinanceDebt, p: DebtPayment) {
+    if (p.transaction_id) {
+      const { error } = await deleteTransaction(p.transaction_id)
+      if (error) { flash('No se pudo borrar el gasto del abono.'); return }
+      setData(d => d && ({ ...d, transactions: d.transactions.filter(t => t.id !== p.transaction_id) }))
+    }
+    const { error } = await deleteDebtPayment(p.id)
+    if (error) { flash('No se pudo borrar el abono.'); return }
+    const payments = debts.payments.filter(x => x.id !== p.id)
+    let final = debt
+    if (debt.status === 'paid' && debtProgress(debt, payments).pending > 0) final = (await setDebtStatus(debt.id, 'open')).data ?? { ...debt, status: 'open' }
+    setDebts(s => ({ ...s, payments, debts: s.debts.map(x => (x.id === final.id ? final : x)) }))
+    flash('Abono borrado y su gasto eliminado de Movimientos')
+  }
+
+  async function handleReopenDebt(debt: FinanceDebt) {
+    const { data: saved } = await setDebtStatus(debt.id, 'open')
+    if (saved) setDebts(s => ({ ...s, debts: s.debts.map(x => (x.id === saved.id ? saved : x)) }))
+  }
+
   // Descripción del período y de los filtros para los reportes descargables
   function exportLabels(filters: FinanceFilters) {
     const preset = RANGE_PRESETS.find(p => { const r = presetRange(p.id); return r.from === filters.from && r.to === filters.to })
@@ -323,6 +401,7 @@ export default function FinancePage() {
     { id: 'history',   label: 'Historial',    icon: <History size={14} /> },
     { id: 'categories', label: 'Categorías',  icon: <Tags size={14} /> },
     { id: 'bank',      label: 'Bancos',       icon: <Building2 size={14} /> },
+    { id: 'debts',     label: 'Deudas',       icon: <HandCoins size={14} />, count: debts.debts.filter(d => d.status === 'open').length },
     { id: 'budgets',   label: 'Presupuestos', icon: <Wallet size={14} />, count: alerts.filter(a => a.id.startsWith('budget')).length },
     { id: 'settings',  label: 'Ajustes',      icon: <Settings2 size={14} /> },
   ]
@@ -386,38 +465,7 @@ export default function FinancePage() {
               </div>
             </section>
           )}
-          <nav role="tablist" style={{
-            display: 'flex', gap: '6px', overflowX: 'auto', padding: '4px',
-            background: 'var(--surface)', border: '1px solid var(--border)',
-            borderRadius: 'var(--radius-md)', scrollbarWidth: 'none',
-          }}>
-            {TABS.map(t => {
-              const active = t.id === tab
-              return (
-                <button key={t.id} role="tab" aria-selected={active} onClick={() => selectTab(t.id)} style={{
-                  flex: isMobile ? '1 0 auto' : 1,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px',
-                  padding: isMobile ? '8px 12px' : '9px 14px',
-                  borderRadius: 'var(--radius-sm)', cursor: 'pointer', whiteSpace: 'nowrap',
-                  fontSize: '13px', fontWeight: active ? 600 : 500,
-                  color: active ? FIN_ACCENT : 'var(--muted)',
-                  background: active ? '#ffffff0a' : 'transparent',
-                  border: `1px solid ${active ? 'var(--border)' : 'transparent'}`,
-                  boxShadow: active ? `inset 0 -2px 0 ${FIN_ACCENT}` : 'none',
-                  transition: 'all var(--transition)',
-                }}>
-                  {t.icon}{t.label}
-                  {!!t.count && (
-                    <span style={{
-                      minWidth: '20px', padding: '1px 6px', borderRadius: '10px', boxSizing: 'border-box',
-                      fontSize: '11px', fontFamily: 'var(--font-mono)', textAlign: 'center',
-                      background: active ? `${FIN_ACCENT}22` : '#ffffff0d', color: active ? FIN_ACCENT : 'var(--muted)',
-                    }}>{t.count}</span>
-                  )}
-                </button>
-              )
-            })}
-          </nav>
+          <FinanceTabs tabs={TABS} active={tab} onChange={selectTab} color={FIN_ACCENT} isMobile={isMobile} />
 
           {(tab === 'movements' || tab === 'reports') && (
             <>
@@ -546,6 +594,13 @@ export default function FinancePage() {
               onSaveBank={handleSaveBank} onArchiveBank={handleArchiveBank}
               onAddAdjustment={handleAddAdjustment} onDeleteAdjustment={handleDeleteAdjustment}
               onLinkTransactions={handleLinkTransactions} onUnlinkTransactions={handleUnlinkTransactions} />
+          )}
+
+          {tab === 'debts' && settings && (
+            <DebtsTab debts={debts.debts} payments={debts.payments} missing={debts.missing} categories={categories}
+              banks={data.banks} rates={rates} settings={settings} isMobile={isMobile}
+              onSaveDebt={handleSaveDebt} onDeleteDebt={handleDeleteDebt} onPay={handlePayDebt}
+              onDeletePayment={handleDeleteDebtPayment} onReopen={handleReopenDebt} onCreateCategory={handleCreateCategoryInline} />
           )}
 
           {tab === 'budgets' && (

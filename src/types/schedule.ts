@@ -12,3 +12,14 @@ export interface ScheduleBlock {
   timezone: string
   created_at: string
 }
+
+// Respuesta «¿cumpliste el bloque?» de un día (supabase/schedule_checks.sql)
+export interface ScheduleCheck {
+  id: string
+  user_id: string
+  block_id: string
+  date: string                // 'YYYY-MM-DD' local
+  done: boolean
+  source: 'app' | 'push'
+  answered_at: string
+}

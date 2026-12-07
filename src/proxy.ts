@@ -5,7 +5,9 @@ export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
 
   // /api/push/dispatch lo llama pg_cron sin cookies; se protege con CRON_SECRET
-  if (pathname === '/api/push/dispatch') {
+  // /api/schedule/answer lo llama el service worker desde los botones Sí/No de
+  // la notificación (con la app cerrada); se protege con una firma propia.
+  if (pathname === '/api/push/dispatch' || pathname === '/api/schedule/answer') {
     return NextResponse.next({ request })
   }
 

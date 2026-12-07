@@ -120,3 +120,31 @@ export interface StatementData {
   income: StatementRow[]; expense: StatementRow[]
   totals: { income: number; expense: number; net: number; prevIncome: number; prevExpense: number; prevNet: number }
 }
+
+// Deudas con abonos (supabase/finance_debts.sql)
+export interface FinanceDebt {
+  id: string
+  user_id: string
+  name: string
+  amount: number                    // monto total, en `currency`
+  currency: Currency
+  category_id: string | null
+  icon: string
+  color: string
+  note: string | null
+  status: 'open' | 'paid'
+  paid_at: string | null
+  created_at: string
+}
+
+export interface DebtPayment {
+  id: string
+  user_id: string
+  debt_id: string
+  amount: number                    // en la moneda de la deuda
+  account_id: string | null
+  transaction_id: string | null     // gasto creado en finance_transactions
+  date: string
+  note: string | null
+  created_at: string
+}

@@ -7,6 +7,9 @@ export interface PushPayload {
   url?:  string
   tag?:  string
   urgent?: boolean
+  // Botones de acción (Sí/No del Horario) y datos para responder sin abrir la app
+  actions?: { action: string; title: string }[]
+  ask?: { b: string; d: string; t?: string; u?: string; s?: string }
 }
 
 interface SubRow {

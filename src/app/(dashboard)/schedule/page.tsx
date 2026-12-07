@@ -1,22 +1,29 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
 import { useBreakpoint } from '@/hooks/useBreakpoint'
-import { ScheduleBlock } from '@/types/schedule'
+import { ScheduleBlock, ScheduleCheck } from '@/types/schedule'
 import {
   DAY_NAMES, WEEK_ORDER, localDayOfWeek, sortByStart, blockStatus, timeToMinutes, nowMinutes,
 } from '@/lib/schedule'
 import ScheduleBlockItem from '@/components/schedule/ScheduleBlockItem'
 import AddScheduleBlockModal from '@/components/schedule/AddScheduleBlockModal'
+import CheckButtons from '@/components/schedule/CheckButtons'
+import ComplianceView from '@/components/schedule/ComplianceView'
+import { loadChecks, saveCheck, clearCheck, checkKey, canAsk, dayRow, trackingSince } from '@/lib/scheduleChecks'
+import { shiftDate } from '@/lib/scheduleAsk'
+import { localDateKey } from '@/lib/dates'
 import Button from '@/components/ui/Button'
 import { Panel, PanelAction, TabBar, StatRow, PageHeader, PageShell, ModalBackdrop } from '@/components/ui/Layout'
-import { CalendarClock, Plus, Sun, CalendarDays, Radio, PauseCircle } from 'lucide-react'
+import { CalendarClock, Plus, Sun, CalendarDays, Radio, PauseCircle, ListChecks, HelpCircle, Check, X } from 'lucide-react'
 
 const ACCENT = '#B026FF'
 
-type View = 'today' | 'week'
+type View = 'today' | 'week' | 'stats'
 const VIEW_KEY = 'kronometa.schedule.view'
+
+const fetchChecks = (uid: string) => loadChecks(uid, shiftDate(localDateKey(), -62))
 
 // Duración de un bloque en minutos (sin hora de fin = 1 hora, como en alarmas)
 function blockMinutes(b: ScheduleBlock): number {
@@ -38,6 +45,10 @@ export default function SchedulePage() {
   const [view,     setView]     = useState<View>('today')
   const [showAdd,  setShowAdd]  = useState(false)
   const [addDay,   setAddDay]   = useState<number | undefined>(undefined)
+  const [checks,   setChecks]   = useState<ScheduleCheck[]>([])
+  const [checksMissing, setChecksMissing] = useState(false)
+  const [ask,      setAsk]      = useState<{ blockId: string; date: string } | null>(null)
+  const [toast,    setToast]    = useState('')
 
   const today    = localDayOfWeek()
   const bp       = useBreakpoint()
@@ -47,7 +58,11 @@ export default function SchedulePage() {
   useEffect(() => {
     try {
       const saved = localStorage.getItem(VIEW_KEY)
-      if (saved === 'today' || saved === 'week') setView(saved)
+      if (saved === 'today' || saved === 'week' || saved === 'stats') setView(saved)
+      // Llegó desde una notificación: abre la pregunta «¿lo cumpliste?»
+      const q = new URLSearchParams(window.location.search)
+      const qb = q.get('ask'), qd = q.get('date')
+      if (qb && qd && /^\d{4}-\d{2}-\d{2}$/.test(qd)) setAsk({ blockId: qb, date: qd })
     } catch {}
     loadBlocks()
   }, [])
@@ -73,10 +88,70 @@ export default function SchedulePage() {
     setLoading(false)
   }
 
+  // Respuestas de los últimos ~2 meses (para el resumen de 30 días y las semanas).
+  // Se recargan al volver a la app y cuando se responde desde la notificación.
+  useEffect(() => {
+    if (!userId) return
+    const reload = () => fetchChecks(userId).then(r => { setChecks(r.checks); setChecksMissing(r.missing) })
+    reload()
+    const onMsg = (e: MessageEvent) => { if (e.data?.type === 'schedule-answer') reload() }
+    const onVisible = () => { if (document.visibilityState === 'visible') reload() }
+    const sw = 'serviceWorker' in navigator ? navigator.serviceWorker : null
+    sw?.addEventListener('message', onMsg)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      sw?.removeEventListener('message', onMsg)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [userId])
+
+  const checkMap = useMemo(() => new Map(checks.map(c => [checkKey(c.block_id, c.date), c])), [checks])
+
+  function flashToast(msg: string) {
+    setToast(msg)
+    setTimeout(() => setToast(''), 3000)
+  }
+
+  // Guarda (o quita, con null) la respuesta de un bloque en un día
+  async function handleAnswer(block: ScheduleBlock, date: string, done: boolean | null) {
+    const key = checkKey(block.id, date)
+    const prev = checks
+    if (done === null) {
+      setChecks(cs => cs.filter(c => checkKey(c.block_id, c.date) !== key))
+      const { error } = await clearCheck(block.id, date)
+      if (error) { setChecks(prev); flashToast('No se pudo quitar la respuesta.') }
+      return
+    }
+    const optimistic: ScheduleCheck = {
+      id: checkMap.get(key)?.id ?? `tmp-${key}`, user_id: userId, block_id: block.id, date, done,
+      source: 'app', answered_at: new Date().toISOString(),
+    }
+    setChecks(cs => [optimistic, ...cs.filter(c => checkKey(c.block_id, c.date) !== key)])
+    const { data, error } = await saveCheck(userId, block.id, date, done)
+    if (error || !data) {
+      setChecks(prev)
+      flashToast(checksMissing ? 'Falta ejecutar supabase/schedule_checks.sql en Supabase.' : 'No se pudo guardar la respuesta.')
+      return
+    }
+    setChecks(cs => [data, ...cs.filter(c => checkKey(c.block_id, c.date) !== key)])
+    flashToast(done ? `✅ "${block.title}" cumplido` : `❌ "${block.title}" no cumplido`)
+  }
+
+  const stateOf = (blockId: string, date: string) => {
+    const c = checkMap.get(checkKey(blockId, date))
+    return c ? (c.done ? 'yes' as const : 'no' as const) : 'pending' as const
+  }
+
   // ── Handlers ──
   function handleAdd(b: ScheduleBlock)    { setBlocks(prev => [...prev, b]) }
   function handleUpdate(b: ScheduleBlock) { setBlocks(prev => prev.map(x => x.id === b.id ? b : x)) }
   function handleDelete(id: string)       { setBlocks(prev => prev.filter(x => x.id !== id)) }
+
+  function closeAsk() {
+    setAsk(null)
+    // Quita ?ask= de la dirección para que no vuelva a abrirse al recargar
+    try { window.history.replaceState(null, '', '/schedule') } catch {}
+  }
 
   function openAdd(day?: number) {
     setAddDay(day)
@@ -97,6 +172,26 @@ export default function SchedulePage() {
   const minsToNext    = nextBlock ? timeToMinutes(nextBlock.start_time) - nowMinutes() : 0
 
   const itemProps = { onUpdate: handleUpdate, onDelete: handleDelete }
+
+  // Bloques ya terminados de hoy y de ayer que aún no tienen respuesta
+  const todayKey = localDateKey()
+  const toAnswer = useMemo(() => {
+    const out: { block: ScheduleBlock; date: string }[] = []
+    if (checksMissing) return out
+    const since = trackingSince(checks, todayKey)
+    for (const date of [shiftDate(todayKey, -1), todayKey]) {
+      for (const it of dayRow(date, blocks, checkMap, todayKey, since).items) if (it.state === 'pending') out.push({ block: it.block, date })
+    }
+    return out
+  }, [blocks, checks, checkMap, todayKey, checksMissing])
+  const askBlock = ask ? blocks.find(b => b.id === ask.blockId) : undefined
+
+  // «¿Lo cumpliste?» bajo cada bloque de hoy que ya empezó o terminó
+  const askRow = (b: ScheduleBlock) => {
+    const st = stateOf(b.id, todayKey)
+    if (st === 'pending' && !canAsk(b, todayKey)) return undefined
+    return <CheckButtons state={st} onAnswer={done => handleAnswer(b, todayKey, done)} />
+  }
 
   return (
     <PageShell isMobile={isMobile}>
@@ -123,6 +218,7 @@ export default function SchedulePage() {
         tabs={[
           { id: 'today', label: `Hoy · ${DAY_NAMES[today]}`, icon: <Sun size={14} />,          color: ACCENT, count: todayBlocks.length },
           { id: 'week',  label: 'Semana',                   icon: <CalendarDays size={14} />, color: 'var(--cyan)', count: blocks.length },
+          { id: 'stats', label: 'Cumplimiento',             icon: <ListChecks size={14} />,   color: 'var(--green)', count: toAnswer.length },
         ]}
       />
 
@@ -142,7 +238,7 @@ export default function SchedulePage() {
               <EmptyState onAdd={() => openAdd(today)} text="No tienes nada programado para hoy" />
             ) : (
               <div style={{ display: 'grid', gap: '10px' }}>
-                {todayBlocks.map(b => <ScheduleBlockItem key={b.id} block={b} showStatus {...itemProps} />)}
+                {todayBlocks.map(b => <ScheduleBlockItem key={b.id} block={b} showStatus {...itemProps} extra={askRow(b)} />)}
               </div>
             )}
           </Panel>
@@ -157,6 +253,26 @@ export default function SchedulePage() {
               />
             </Panel>
 
+            {toAnswer.length > 0 && !checksMissing && (
+              <Panel icon={<HelpCircle size={14} />} title="¿Lo cumpliste?" subtitle="Bloques terminados sin respuesta"
+                color="var(--amber)" count={toAnswer.length} isMobile={isMobile}>
+                <div style={{ display: 'grid', gap: '10px' }}>
+                  {toAnswer.map(({ block, date }) => (
+                    <div key={checkKey(block.id, date)} style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <div style={{ width: '3px', alignSelf: 'stretch', borderRadius: '3px', background: block.color || ACCENT }} />
+                      <div style={{ flex: 1, minWidth: '120px' }}>
+                        <div style={{ fontSize: '13px', fontWeight: 500, overflowWrap: 'anywhere' }}>{block.title}</div>
+                        <div style={{ fontSize: '11px', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
+                          {date === todayKey ? 'Hoy' : 'Ayer'} · {block.start_time.slice(0, 5)}{block.end_time ? `–${block.end_time.slice(0, 5)}` : ''}
+                        </div>
+                      </div>
+                      <CheckButtons compact label="" state="pending" onAnswer={done => handleAnswer(block, date, done)} />
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            )}
+
             {todayPaused.length > 0 && (
               <Panel icon={<PauseCircle size={14} />} title="Pausados" subtitle="No suenan hasta que los reanudes"
                 color="var(--muted)" count={todayPaused.length} isMobile={isMobile}>
@@ -167,6 +283,9 @@ export default function SchedulePage() {
             )}
           </div>
         </div>
+      ) : view === 'stats' ? (
+        /* ── VISTA CUMPLIMIENTO: resumen de bloques cumplidos y no cumplidos ── */
+        <ComplianceView blocks={blocks} checks={checks} missing={checksMissing} isMobile={isMobile} color={ACCENT} onAnswer={handleAnswer} />
       ) : (
         /* ── VISTA SEMANA: un panel por día ── */
         <div style={{
@@ -201,6 +320,27 @@ export default function SchedulePage() {
               </div>
             )
           })}
+        </div>
+      )}
+
+      {/* PREGUNTA DESDE LA NOTIFICACIÓN */}
+      {ask && !loading && (
+        <ModalBackdrop>
+          <AskCard
+            block={askBlock} date={ask.date} state={askBlock ? stateOf(askBlock.id, ask.date) : 'pending'}
+            onAnswer={async done => { if (askBlock) await handleAnswer(askBlock, ask.date, done); closeAsk() }}
+            onClose={closeAsk}
+          />
+        </ModalBackdrop>
+      )}
+
+      {toast && (
+        <div role="status" style={{
+          position: 'fixed', bottom: isMobile ? '84px' : '24px', left: '50%', transform: 'translateX(-50%)', zIndex: 10002,
+          background: 'var(--surface)', border: `1px solid ${ACCENT}66`, borderRadius: 'var(--radius-md)',
+          padding: '10px 16px', fontSize: '13px', boxShadow: `0 0 24px ${ACCENT}33`, maxWidth: 'calc(100vw - 32px)',
+        }}>
+          {toast}
         </div>
       )}
 
@@ -254,6 +394,49 @@ function EmptyState({ onAdd, text }: { onAdd: () => void; text: string }) {
         style={{ background: `${ACCENT}12`, color: ACCENT, borderColor: `${ACCENT}30` }}>
         Agregar bloque
       </Button>
+    </div>
+  )
+}
+
+// Pregunta «¿lo cumpliste?» que abre una notificación del Horario
+function AskCard({ block, date, state, onAnswer, onClose }: {
+  block?: ScheduleBlock; date: string; state: 'yes' | 'no' | 'pending'
+  onAnswer: (done: boolean) => void; onClose: () => void
+}) {
+  const [y, m, d] = date.split('-').map(Number)
+  const when = new Date(y, m - 1, d).toLocaleDateString('es-VE', { weekday: 'long', day: 'numeric', month: 'long' })
+  const color = block?.color || ACCENT
+  return (
+    <div role="dialog" aria-modal="true" aria-label="¿Cumpliste el bloque?" style={{
+      width: 'min(420px, calc(100vw - 32px))', background: 'var(--surface)', border: `1px solid ${color}55`,
+      borderRadius: 'var(--radius-lg)', padding: '22px', boxShadow: `0 0 40px ${color}22`, textAlign: 'center',
+    }}>
+      {block ? (
+        <>
+          <div style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '1px', color, textTransform: 'uppercase', marginBottom: '8px' }}>¿Lo cumpliste?</div>
+          <div style={{ fontSize: '18px', fontWeight: 600, overflowWrap: 'anywhere' }}>{block.title}</div>
+          <div style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '6px', fontFamily: 'var(--font-mono)' }}>
+            {when} · {block.start_time.slice(0, 5)}{block.end_time ? `–${block.end_time.slice(0, 5)}` : ''}
+          </div>
+          {state !== 'pending' && (
+            <div style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '10px' }}>
+              Ya respondiste: <strong style={{ color: state === 'yes' ? '#00FF88' : '#FF3860' }}>{state === 'yes' ? 'Sí' : 'No'}</strong>. Puedes cambiarlo.
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: '10px', marginTop: '18px' }}>
+            <Button size="md" icon={<Check size={15} />} onClick={() => onAnswer(true)} style={{ flex: 1, background: '#00FF88', color: '#0A0E1A' }}>Sí</Button>
+            <Button size="md" icon={<X size={15} />} onClick={() => onAnswer(false)} style={{ flex: 1, background: '#FF3860', color: '#0A0E1A' }}>No</Button>
+          </div>
+          <button type="button" onClick={onClose} style={{ marginTop: '12px', background: 'transparent', border: 'none', color: 'var(--muted)', fontSize: '12px', cursor: 'pointer' }}>
+            Responder más tarde
+          </button>
+        </>
+      ) : (
+        <>
+          <div style={{ fontSize: '14px', marginBottom: '14px' }}>Ese bloque ya no existe en tu horario.</div>
+          <Button size="md" onClick={onClose}>Cerrar</Button>
+        </>
+      )}
     </div>
   )
 }

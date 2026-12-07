@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { fetchNotifications } from '@/lib/notifications'
 import { sendPushToUser, type PushPayload } from '@/lib/pushServer'
+import { ASK_ACTIONS, askDateFor, askUrl } from '@/lib/scheduleAsk'
+import { signAnswer } from '@/lib/scheduleAnswerToken'
 
 // Lo llama el programador (pg_cron) cada minuto. Replica en el servidor las
 // mismas alarmas que PushNotificationSetup dispara con la app abierta, pero
@@ -181,6 +183,21 @@ async function processUser(db: SupabaseClient, userId: string, tz: string): Prom
   }
 
   // ── 5. Horario: inicio y fin de bloques de hoy ──
+  // La notificación que pregunta «¿lo cumpliste?» lleva botones Sí/No firmados.
+  const withAsk = (p: PushPayload, sb: { id: string; title: string; start_time: string; end_time?: string | null }, kind: 'start' | 'end'): PushPayload => {
+    const d = askDateFor(sb, kind, now.date)
+    if (!d) return p
+    let s: string
+    try { s = signAnswer(userId, sb.id, d) } catch { return { ...p, url: askUrl(sb.id, d) } }
+    return {
+      ...p,
+      body: `${p.body}
+¿Lo cumpliste?`,
+      url: askUrl(sb.id, d),
+      actions: ASK_ACTIONS,
+      ask: { b: sb.id, d, t: sb.title, u: userId, s },
+    }
+  }
   {
     const { data } = await db
       .from('schedule_blocks')
@@ -194,25 +211,25 @@ async function processUser(db: SupabaseClient, userId: string, tz: string): Prom
         const t = sb.start_time.slice(0, 5)
         out.push({
           key: `sb:${sb.id}:start:${t}`,
-          payload: {
+          payload: withAsk({
             title: 'KronoMeta · ⏰ Horario',
             body:  `"${sb.title}" · es hora de iniciar`,
             tag:   `sb-${sb.id}-start-${t}`,
             url:   '/schedule',
             urgent: true,
-          },
+          }, sb, 'start'),
         })
       }
       if (isDue(sb.end_time, now)) {
         const t = sb.end_time.slice(0, 5)
         out.push({
           key: `sb:${sb.id}:end:${t}`,
-          payload: {
+          payload: withAsk({
             title: 'KronoMeta · 🏁 Horario',
             body:  `"${sb.title}" · hora de terminar`,
             tag:   `sb-${sb.id}-end-${t}`,
             url:   '/schedule',
-          },
+          }, sb, 'end'),
         })
       }
     }

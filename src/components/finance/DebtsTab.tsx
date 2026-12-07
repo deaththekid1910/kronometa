@@ -7,10 +7,11 @@ import {
 } from '@/lib/finance'
 import { DebtInput, debtProgress } from '@/lib/financeDebts'
 import { localDateKey } from '@/lib/dates'
+import { daysBetween, debtPace, dueLabel } from '@/lib/debtSchedule'
 import Modal, { fieldInput, fieldLabel } from '@/components/savings/Modal'
 import ColorPicker, { firstUnusedColor } from '@/components/ui/ColorPicker'
 import Button from '@/components/ui/Button'
-import { Plus, Pencil, Trash2, HandCoins, ChevronDown, ChevronUp, CheckCircle2, RotateCcw, Database } from 'lucide-react'
+import { Plus, Pencil, Trash2, HandCoins, ChevronDown, ChevronUp, CheckCircle2, RotateCcw, Database, CalendarClock, Bell } from 'lucide-react'
 import MoneyInput from './MoneyInput'
 import CategoryModal from './CategoryModal'
 import { Chip, ErrorBox, IconButton, cardStyle } from './ui'
@@ -77,6 +78,11 @@ export default function DebtsTab(props: Props) {
     const own = payments.filter(p => p.debt_id === d.id)
     const expanded = open === d.id
     const done = d.status === 'paid'
+    const today = localDateKey()
+    const pace = done ? null : debtPace(d, pr.paid, today)
+    const dueDays = d.due_date ? daysBetween(today, d.due_date) : null
+    const dueColor = dueDays == null || done ? 'var(--muted)' : dueDays < 0 ? EXPENSE_COLOR : dueDays <= 3 ? 'var(--amber)' : 'var(--muted)'
+    const paceColor = pace?.status === 'late' ? EXPENSE_COLOR : pace?.status === 'behind' ? '#FFB800' : INCOME_COLOR
     return (
       <div key={d.id} style={{
         borderRadius: 'var(--radius-md)', border: `1px solid ${done ? '#00FF8844' : 'var(--border)'}`,
@@ -98,6 +104,20 @@ export default function DebtsTab(props: Props) {
                 {cat ? `${cat.icon} ${cat.name}` : 'Sin categoría'} · Total {fmtCurrency(d.amount, d.currency)}
               </div>
               {d.note && <div style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '4px', fontStyle: 'italic', overflowWrap: 'anywhere' }}>{d.note}</div>}
+              {(d.due_date || d.alert_date) && (
+                <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: '12px', marginTop: '6px' }}>
+                  {d.due_date && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: dueColor, fontWeight: dueDays != null && dueDays <= 3 && !done ? 600 : 400 }}>
+                      <CalendarClock size={12} /> Vence {fmtDate(d.due_date)}{!done && ` · ${dueLabel(d.due_date, today)}`}
+                    </span>
+                  )}
+                  {d.alert_date && !done && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--muted)' }}>
+                      <Bell size={12} /> Aviso {fmtDate(d.alert_date)}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
             <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
               <IconButton title="Editar deuda" onClick={() => setForm({ debt: d })}><Pencil size={13} /></IconButton>
@@ -118,11 +138,39 @@ export default function DebtsTab(props: Props) {
               <span style={{ color: INCOME_COLOR }}>Abonado {fmtCurrency(pr.paid, d.currency)}</span>
               <span style={{ color: done ? INCOME_COLOR : DEBT_COLOR, fontWeight: 600 }}>Pendiente {fmtCurrency(pr.pending, d.currency)}</span>
             </div>
-            <div role="progressbar" aria-valuenow={pr.pct} aria-valuemin={0} aria-valuemax={100} aria-label={`Progreso de ${d.name}`}
-              style={{ height: '8px', borderRadius: '6px', background: '#ffffff0d', overflow: 'hidden' }}>
-              <div style={{ width: `${pr.pct}%`, height: '100%', borderRadius: '6px', background: done ? INCOME_COLOR : d.color, transition: 'width 0.4s ease' }} />
-            </div>
+            {pace ? (
+              <div style={{ position: 'relative', paddingTop: '2px' }}>
+                <div role="progressbar" aria-valuenow={pr.pct} aria-valuemin={0} aria-valuemax={100}
+                  aria-label={`Progreso de ${d.name}: ${pr.pct}% pagado; deberías ir en ${pace.timePct}%`}
+                  style={{ height: '12px', borderRadius: '7px', background: '#ffffff0d', overflow: 'hidden', border: `1px solid ${paceColor}33` }}>
+                  <div style={{ width: `${pr.pct}%`, height: '100%', borderRadius: '7px', background: paceColor, transition: 'width 0.4s ease, background 0.3s' }} />
+                </div>
+                {/* Marca de «dónde deberías ir» según el tiempo transcurrido */}
+                <div title={`Deberías llevar ${fmtCurrency(pace.expected, d.currency)} (${pace.timePct}%)`} style={{
+                  position: 'absolute', top: '-2px', bottom: '-2px', left: `calc(${pace.timePct}% - 1px)`, width: '3px',
+                  borderRadius: '2px', background: 'var(--text)', boxShadow: '0 0 0 1px #0A0E1A',
+                }} />
+              </div>
+            ) : (
+              <div role="progressbar" aria-valuenow={pr.pct} aria-valuemin={0} aria-valuemax={100} aria-label={`Progreso de ${d.name}`}
+                style={{ height: '8px', borderRadius: '6px', background: '#ffffff0d', overflow: 'hidden' }}>
+                <div style={{ width: `${pr.pct}%`, height: '100%', borderRadius: '6px', background: done ? INCOME_COLOR : d.color, transition: 'width 0.4s ease' }} />
+              </div>
+            )}
             <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '4px' }}>{pr.pct}% pagado · {pr.count} abono{pr.count === 1 ? '' : 's'}</div>
+            {pace && (
+              <div style={{ fontSize: '12px', marginTop: '6px', padding: '7px 10px', borderRadius: 'var(--radius-sm)', background: `${paceColor}12`, border: `1px solid ${paceColor}33`, display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <span style={{ color: paceColor, fontWeight: 600 }}>
+                  {pace.daysLeft < 0 ? `Vencida · faltan ${fmtCurrency(pr.pending, d.currency)}`
+                    : pace.status === 'ok' ? '✓ Vas al día'
+                    : `Vas atrasado ${fmtCurrency(Math.max(0, pace.expected - pr.paid), d.currency)}`}
+                </span>
+                <span style={{ color: 'var(--muted)' }}>
+                  Deberías llevar {fmtCurrency(pace.expected, d.currency)} ({pace.timePct}% del tiempo)
+                  {pace.perWeek != null && <> · Para pagar a tiempo: <strong style={{ color: 'var(--text)', fontFamily: 'var(--font-mono)' }}>{fmtCurrency(pace.perWeek, d.currency)}</strong> por semana{pace.weeksLeft > 1 ? ` (${pace.weeksLeft} semanas)` : ''}</>}
+                </span>
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -248,6 +296,8 @@ function DebtModal({ debt, categories, usedColors, onSubmit, onCreateCategory, o
   const [icon,     setIcon]     = useState(debt?.icon ?? '🧾')
   const [color,    setColor]    = useState(debt?.color ?? firstUnusedColor(usedColors))
   const [note,     setNote]     = useState(debt?.note ?? '')
+  const [dueDate,  setDueDate]  = useState(debt?.due_date ?? '')
+  const [alertDate, setAlertDate] = useState(debt?.alert_date ?? '')
   const [group,    setGroup]    = useState(ICON_GROUPS.length - 2)
   const [newCat,   setNewCat]   = useState(false)
   const [err,      setErr]      = useState('')
@@ -266,8 +316,12 @@ function DebtModal({ debt, categories, usedColors, onSubmit, onCreateCategory, o
     e.preventDefault()
     if (!name.trim()) { setErr('Ponle un nombre a la deuda.'); return }
     if (!amount || amount <= 0) { setErr('Escribe el monto total de la deuda.'); return }
+    if (dueDate && alertDate && alertDate > dueDate) { setErr('La fecha de alerta no puede ser después del vencimiento.'); return }
     setSaving(true)
-    const r = await onSubmit({ name: name.trim(), amount: round2(amount), currency, category_id: catId, icon, color, note: note.trim() || null })
+    const r = await onSubmit({
+      name: name.trim(), amount: round2(amount), currency, category_id: catId, icon, color, note: note.trim() || null,
+      due_date: dueDate || null, alert_date: alertDate || null,
+    })
     setSaving(false)
     if (r) setErr(r)
   }
@@ -294,6 +348,36 @@ function DebtModal({ debt, categories, usedColors, onSubmit, onCreateCategory, o
           <div>
             <label style={fieldLabel} htmlFor="debt-amount">MONTO TOTAL</label>
             <MoneyInput id="debt-amount" value={amount} onChange={setAmount} prefix={symbol} big />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+            <div>
+              <label style={fieldLabel} htmlFor="debt-due">VENCE EL (OPCIONAL)</label>
+              <input id="debt-due" type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} style={fieldInput} />
+            </div>
+            <div>
+              <label style={fieldLabel} htmlFor="debt-alert">AVISARME EL (OPCIONAL)</label>
+              <input id="debt-alert" type="date" value={alertDate} max={dueDate || undefined} onChange={e => setAlertDate(e.target.value)} style={fieldInput} />
+            </div>
+          </div>
+          {dueDate && (
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '-6px', alignItems: 'center' }}>
+              <span style={{ fontSize: '11px', color: 'var(--muted)' }}>Avisar:</span>
+              {[1, 2, 3, 7].map(n => {
+                const [y, m, dd] = dueDate.split('-').map(Number)
+                const key = localDateKey(new Date(y, m - 1, dd - n))
+                return <Chip key={n} active={alertDate === key} color={color} onClick={() => setAlertDate(key)}>{n === 7 ? '1 semana antes' : `${n} día${n > 1 ? 's' : ''} antes`}</Chip>
+              })}
+              {(dueDate || alertDate) && <Chip active={false} color="var(--muted)" onClick={() => { setDueDate(''); setAlertDate('') }}>Quitar fechas</Chip>}
+            </div>
+          )}
+          {!dueDate && alertDate && (
+            <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '-6px' }}>
+              <button type="button" onClick={() => setAlertDate('')} style={{ background: 'none', border: 'none', color: 'var(--muted)', textDecoration: 'underline', cursor: 'pointer', padding: 0, fontSize: '11px' }}>Quitar aviso</button>
+            </div>
+          )}
+          <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '-6px' }}>
+            Recibirás una notificación a las 9:00 el día del aviso y el día del vencimiento, mientras la deuda siga abierta.
           </div>
 
           <div>

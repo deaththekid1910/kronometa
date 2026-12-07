@@ -90,6 +90,9 @@ export default function FinancePage() {
       const saved = localStorage.getItem(TAB_KEY) as Tab | null
       // eslint-disable-next-line react-hooks/set-state-in-effect -- pestaña guardada
       if (saved && TAB_IDS.includes(saved)) setTab(saved)
+      // ?tab=debts (al tocar un aviso de deuda) manda sobre la pestaña guardada
+      const fromUrl = new URLSearchParams(window.location.search).get('tab') as Tab | null
+      if (fromUrl && TAB_IDS.includes(fromUrl)) { setTab(fromUrl); localStorage.setItem(TAB_KEY, fromUrl) }
     } catch {}
     (async () => {
       const { data: { user } } = await createClient().auth.getUser()
@@ -260,7 +263,7 @@ export default function FinancePage() {
 
   // ── Deudas ──
   async function handleSaveDebt(d: DebtInput, id?: string): Promise<string | null> {
-    const { data: saved, error } = await saveDebt(userId, d, id)
+    const { data: saved, error, datesSkipped } = await saveDebt(userId, d, id)
     if (error || !saved) return 'No se pudo guardar la deuda. ¿Ejecutaste supabase/finance_debts.sql?'
     // Al editar el monto, el estado pagada/abierta se recalcula
     const pending = debtProgress(saved, debts.payments).pending
@@ -268,7 +271,9 @@ export default function FinancePage() {
     if (id && saved.status === 'paid' && pending > 0) final = (await setDebtStatus(saved.id, 'open')).data ?? saved
     if (id && saved.status === 'open' && pending <= 0 && debts.payments.some(p => p.debt_id === saved.id)) final = (await setDebtStatus(saved.id, 'paid')).data ?? saved
     setDebts(s => ({ ...s, debts: s.debts.some(x => x.id === final.id) ? s.debts.map(x => (x.id === final.id ? final : x)) : [...s.debts, final] }))
-    flash(id ? 'Deuda actualizada' : `Deuda "${final.name}" registrada`)
+    flash(datesSkipped
+      ? 'Deuda guardada sin las fechas: ejecuta supabase/finance_debts_v2.sql en Supabase para guardarlas'
+      : id ? 'Deuda actualizada' : `Deuda "${final.name}" registrada`)
     return null
   }
 

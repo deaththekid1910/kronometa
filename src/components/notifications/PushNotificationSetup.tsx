@@ -8,6 +8,7 @@ import { useNotificationStore } from '@/store/notificationStore'
 import { showAppNotification } from '@/lib/pushNotify'
 import { ASK_ACTIONS, askDateFor, askUrl } from '@/lib/scheduleAsk'
 import { ensurePushSubscription } from '@/lib/pushSubscribe'
+import { DEBT_REMINDER_TIME, DEBTS_URL, debtRemindersFor } from '@/lib/debtSchedule'
 import {
   playNotificationSound,
   playUrgentSound,
@@ -314,6 +315,41 @@ export default function PushNotificationSetup() {
               tag:    `sb-${sb.id}-end-${endTime}`,
               url:    '/schedule',
               ...askOpts(sb, 'end'),
+            })
+          }
+        }
+      }
+    }
+
+    // ── 5. DEUDAS — aviso el día de la alerta y el día del vencimiento (solo abiertas) ──
+    if ((!config || config.deadline_alerts !== false) && matchesScheduledTime(DEBT_REMINDER_TIME)) {
+      const day = localDateKey()
+      const { data: debts, error } = await supabase
+        .from('finance_debts')
+        .select('id, name, amount, currency, icon, due_date, alert_date')
+        .eq('user_id', user.id)
+        .eq('status', 'open')
+        .or(`due_date.eq.${day},alert_date.eq.${day}`)
+      // Sin las columnas de fechas (finance_debts_v2.sql) la consulta falla: se omite
+      if (!error && debts && debts.length > 0) {
+        const { data: pays } = await supabase
+          .from('finance_debt_payments')
+          .select('debt_id, amount')
+          .in('debt_id', debts.map(d => d.id))
+        for (const d of debts) {
+          const paid = (pays || []).filter(p => p.debt_id === d.id).reduce((a, p) => a + Number(p.amount), 0)
+          const pending = Math.round((Number(d.amount) - paid) * 100) / 100
+          for (const r of debtRemindersFor({ ...d, amount: Number(d.amount) }, pending, day)) {
+            const dKey = `debt_${d.id}_${r.kind}`
+            if (alreadyNotifiedToday(dKey)) continue
+            markNotified(dKey)
+            if (r.urgent) playUrgentSound(); else playReminderSound()
+            await showAppNotification(r.title, {
+              body:  r.body,
+              icon:  '/icons/icon-192x192.png',
+              badge: '/icons/badge-96.png',
+              tag:   r.tag,
+              url:   DEBTS_URL,
             })
           }
         }

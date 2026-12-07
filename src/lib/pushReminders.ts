@@ -3,6 +3,7 @@ import { fetchNotifications } from '@/lib/notifications'
 import { sendPushToUser, type PushPayload } from '@/lib/pushServer'
 import { ASK_ACTIONS, askDateFor, askUrl } from '@/lib/scheduleAsk'
 import { signAnswer } from '@/lib/scheduleAnswerToken'
+import { DEBT_REMINDER_TIME, DEBTS_URL, debtRemindersFor } from '@/lib/debtSchedule'
 
 // Lo llama el programador (pg_cron) cada minuto. Replica en el servidor las
 // mismas alarmas que PushNotificationSetup dispara con la app abierta, pero
@@ -231,6 +232,34 @@ async function processUser(db: SupabaseClient, userId: string, tz: string): Prom
             url:   '/schedule',
           }, sb, 'end'),
         })
+      }
+    }
+  }
+
+  // ── 6. Deudas: aviso el día de la alerta y el día del vencimiento ──
+  // Solo deudas abiertas con saldo pendiente. Si aún no existen las columnas
+  // due_date/alert_date (finance_debts_v2.sql), la consulta falla y se omite.
+  if ((!config || config.deadline_alerts !== false) && isDue(DEBT_REMINDER_TIME, now)) {
+    const { data: debts, error } = await db
+      .from('finance_debts')
+      .select('id, name, amount, currency, icon, due_date, alert_date')
+      .eq('user_id', userId)
+      .eq('status', 'open')
+      .or(`due_date.eq.${now.date},alert_date.eq.${now.date}`)
+    if (!error && debts && debts.length > 0) {
+      const { data: pays } = await db
+        .from('finance_debt_payments')
+        .select('debt_id, amount')
+        .in('debt_id', debts.map(d => d.id))
+      for (const d of debts) {
+        const paid = (pays || []).filter(p => p.debt_id === d.id).reduce((a, p) => a + Number(p.amount), 0)
+        const pending = Math.round((Number(d.amount) - paid) * 100) / 100
+        for (const r of debtRemindersFor({ ...d, amount: Number(d.amount) }, pending, now.date)) {
+          out.push({
+            key: `debt:${d.id}:${r.kind}`,
+            payload: { title: r.title, body: r.body, tag: r.tag, url: DEBTS_URL, urgent: r.urgent },
+          })
+        }
       }
     }
   }

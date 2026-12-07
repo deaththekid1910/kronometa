@@ -135,6 +135,8 @@ export interface FinanceDebt {
   status: 'open' | 'paid'
   paid_at: string | null
   created_at: string
+  due_date?: string | null          // YYYY-MM-DD, opcional (finance_debts_v2.sql)
+  alert_date?: string | null        // YYYY-MM-DD, día del aviso, opcional
 }
 
 export interface DebtPayment {

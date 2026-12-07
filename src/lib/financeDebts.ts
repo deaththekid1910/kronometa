@@ -9,7 +9,7 @@ import type { DebtPayment, FinanceDebt } from '@/types/finance'
 const isMissing = (e: { code?: string; message: string } | null) =>
   !!e && (e.code === '42P01' || e.code === 'PGRST205' || /does not exist|could not find/i.test(e.message))
 
-const normDebt = (d: FinanceDebt): FinanceDebt => ({ ...d, amount: Number(d.amount) })
+const normDebt = (d: FinanceDebt): FinanceDebt => ({ ...d, amount: Number(d.amount), due_date: d.due_date ?? null, alert_date: d.alert_date ?? null })
 const normPay  = (p: DebtPayment): DebtPayment => ({ ...p, amount: Number(p.amount) })
 
 export interface DebtsData { debts: FinanceDebt[]; payments: DebtPayment[]; missing: boolean }
@@ -28,13 +28,27 @@ export async function loadDebts(userId: string): Promise<DebtsData> {
   }
 }
 
-export type DebtInput = Pick<FinanceDebt, 'name' | 'amount' | 'currency' | 'category_id' | 'icon' | 'color' | 'note'>
+export type DebtInput = Pick<FinanceDebt, 'name' | 'amount' | 'currency' | 'category_id' | 'icon' | 'color' | 'note' | 'due_date' | 'alert_date'>
+
+// ¿Faltan las columnas due_date / alert_date? (no se ha ejecutado finance_debts_v2.sql)
+const isMissingDateCols = (e: { code?: string; message: string } | null) =>
+  !!e && (e.code === 'PGRST204' || e.code === '42703') && /due_date|alert_date/i.test(e.message)
 
 export async function saveDebt(userId: string, d: DebtInput, id?: string) {
   const sb = createClient()
-  const q = id ? sb.from('finance_debts').update(d).eq('id', id) : sb.from('finance_debts').insert({ ...d, user_id: userId })
-  const { data, error } = await q.select().single()
-  return { data: data ? normDebt(data as FinanceDebt) : null, error }
+  const run = (row: Partial<DebtInput>) => {
+    const q = id ? sb.from('finance_debts').update(row).eq('id', id) : sb.from('finance_debts').insert({ ...row, user_id: userId })
+    return q.select().single()
+  }
+  let { data, error } = await run(d)
+  let datesSkipped = false
+  // Sin las columnas nuevas, se guarda igual sin las fechas
+  if (isMissingDateCols(error)) {
+    const { due_date: _due, alert_date: _alert, ...rest } = d // eslint-disable-line @typescript-eslint/no-unused-vars
+    ;({ data, error } = await run(rest))
+    datesSkipped = !error && !!(d.due_date || d.alert_date)
+  }
+  return { data: data ? normDebt(data as FinanceDebt) : null, error, datesSkipped }
 }
 
 export async function deleteDebt(id: string) {

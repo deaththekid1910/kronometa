@@ -112,3 +112,11 @@ export interface FinanceAlert {
   title: string
   detail: string
 }
+
+// Estado de resultados de un período, en una sola moneda (montos congelados)
+export interface StatementRow { name: string; icon: string; cur: number; prev: number }
+export interface StatementData {
+  title: string; periodLabel: string; prevLabel: string; currency: 'VES' | 'USD'
+  income: StatementRow[]; expense: StatementRow[]
+  totals: { income: number; expense: number; net: number; prevIncome: number; prevExpense: number; prevNet: number }
+}

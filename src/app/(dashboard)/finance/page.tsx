@@ -8,9 +8,9 @@ import { useXPStore } from '@/store/xpStore'
 import { playAchievementSound } from '@/lib/notificationSound'
 import {
   FinanceData, CategoryInput, loadFinance, createTransaction, updateTransaction, deleteTransaction,
-  createCategory, updateCategory, saveSettings, saveSnapshot, applyFilters, valueGetter, totals, financeAlerts,
+  createCategory, updateCategory, deleteCategory, saveSettings, saveSnapshot, applyFilters, valueGetter, totals, financeAlerts,
   emptyFilters, monthRange, rateValue, usdSource, fmtCurrency, round2, FIN_ACCENT, INCOME_COLOR, EXPENSE_COLOR,
-  BankInput, saveBank, archiveBank, addAdjustment, deleteAdjustment, normBank, linkTransactions, RANGE_PRESETS, presetRange, methodLabel,
+  BankInput, saveBank, archiveBank, addAdjustment, deleteAdjustment, normBank, linkTransactions, RANGE_PRESETS, presetRange, methodLabel, totalsByCurrency,
 } from '@/lib/finance'
 import { loadSavings, addContribution, adjustBalance, updateSavingsGoal, SAVINGS_GOAL_XP } from '@/lib/savings'
 import { localDateKey } from '@/lib/dates'
@@ -27,12 +27,19 @@ import BudgetsTab from '@/components/finance/BudgetsTab'
 import ReportsTab from '@/components/finance/ReportsTab'
 import SettingsTab from '@/components/finance/SettingsTab'
 import BankTab from '@/components/finance/BankTab'
+import CategoriesTab from '@/components/finance/CategoriesTab'
+import HistoryTab from '@/components/finance/HistoryTab'
+import ResultsTab from '@/components/finance/ResultsTab'
 import { cardStyle } from '@/components/finance/ui'
 import {
   Landmark, Plus, Minus, LayoutGrid, List, BarChart2, Wallet, Settings2, Database, Bell, Clock, Building2, FileSpreadsheet, FileText,
+  Tags, History, Scale,
 } from 'lucide-react'
 
-type Tab = 'summary' | 'movements' | 'reports' | 'bank' | 'budgets' | 'settings'
+type Tab = 'summary' | 'movements' | 'reports' | 'results' | 'history' | 'categories' | 'bank' | 'budgets' | 'settings'
+const TAB_IDS: Tab[] = ['summary', 'movements', 'reports', 'results', 'history', 'categories', 'bank', 'budgets', 'settings']
+// Movimientos arranca mostrando todo el historial; Reportes sigue en el mes actual
+const allTimeFilters = (): FinanceFilters => ({ ...emptyFilters(), from: '', to: '' })
 const TAB_KEY = 'kronometa.finance.tab'
 
 type TxModal = { kind: TxKind; tx?: FinanceTransaction; copyOf?: FinanceTransaction }
@@ -45,6 +52,7 @@ export default function FinancePage() {
   const [loading, setLoading] = useState(true)
   const [tab,     setTab]     = useState<Tab>('summary')
   const [filters, setFilters] = useState<FinanceFilters>(emptyFilters)
+  const [movFilters, setMovFilters] = useState<FinanceFilters>(allTimeFilters)
   const [exporting, setExporting] = useState<'' | 'xlsx' | 'pdf'>('')
   const [modal,   setModal]   = useState<TxModal | null>(null)
   const [notice,  setNotice]  = useState('')
@@ -75,7 +83,7 @@ export default function FinancePage() {
     try {
       const saved = localStorage.getItem(TAB_KEY) as Tab | null
       // eslint-disable-next-line react-hooks/set-state-in-effect -- pestaña guardada
-      if (saved && ['summary', 'movements', 'reports', 'bank', 'budgets', 'settings'].includes(saved)) setTab(saved)
+      if (saved && TAB_IDS.includes(saved)) setTab(saved)
     } catch {}
     (async () => {
       const { data: { user } } = await createClient().auth.getUser()
@@ -111,8 +119,13 @@ export default function FinancePage() {
   const valueOf    = useMemo(() => valueGetter(base, false, todayUsd), [base, todayUsd])
 
   const filtered = useMemo(() => applyFilters(txs, filters, valueOf), [txs, filters, valueOf])
+  const movFiltered = useMemo(() => applyFilters(txs, movFilters, valueOf), [txs, movFilters, valueOf])
+  const activeFilters = tab === 'movements' ? movFilters : filters
+  const activeFiltered = tab === 'movements' ? movFiltered : filtered
+  const setActiveFilters = tab === 'movements' ? setMovFilters : setFilters
   const month    = useMemo(() => { const r = monthRange(0); return txs.filter(t => t.date >= r.from && t.date <= r.to) }, [txs])
   const monthT   = totals(month, valueOf)
+  const monthByCur = totalsByCurrency(month)
   const todayT   = totals(txs.filter(t => t.date === localDateKey()), valueOf)
   const allT     = totals(txs, valueOf)
   const alerts   = useMemo(() => financeAlerts(txs, categories), [txs, categories])
@@ -216,6 +229,14 @@ export default function FinancePage() {
     return null
   }
 
+  async function handleUnlinkTransactions(ids: string[], acc: BankAccount) {
+    const { error } = await linkTransactions(ids, null)
+    if (error) { flash('No se pudieron desvincular los movimientos.'); return }
+    const set = new Set(ids)
+    setData(d => d && ({ ...d, transactions: d.transactions.map(x => (set.has(x.id) ? { ...x, bank_account_id: null } : x)) }))
+    flash(`${ids.length} movimiento(s) desvinculados de ${acc.name}`)
+  }
+
   async function handleLinkTransactions(ids: string[], acc: BankAccount) {
     const { error } = await linkTransactions(ids, acc.id)
     if (error) { flash('No se pudieron vincular los movimientos.'); return }
@@ -231,7 +252,7 @@ export default function FinancePage() {
   }
 
   // Descripción del período y de los filtros para los reportes descargables
-  function exportLabels() {
+  function exportLabels(filters: FinanceFilters) {
     const preset = RANGE_PRESETS.find(p => { const r = presetRange(p.id); return r.from === filters.from && r.to === filters.to })
     const fd = (d: string) => { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString('es-VE', { day: 'numeric', month: 'short', year: 'numeric' }) }
     const period = preset && preset.id !== 'all' ? `${preset.label} (${fd(filters.from)} al ${fd(filters.to)})`
@@ -252,8 +273,8 @@ export default function FinancePage() {
     try {
       const mod = await import('@/lib/financeExport')
       const input = {
-        txs: filtered, allTxs: txs, categories, banks: data.banks, adjustments: data.adjustments,
-        valueOf, base, rates, customLabel: settings.custom_rate_label, ...exportLabels(),
+        txs: activeFiltered, allTxs: txs, categories, banks: data.banks, adjustments: data.adjustments,
+        valueOf, base, rates, customLabel: settings.custom_rate_label, ...exportLabels(activeFilters),
       }
       await (kind === 'xlsx' ? mod.exportExcel(input) : mod.exportPdf(input))
       flash(kind === 'xlsx' ? 'Excel descargado' : 'PDF descargado')
@@ -277,6 +298,14 @@ export default function FinancePage() {
     if (saved) replaceCategory(saved as FinanceCategory)
   }
 
+  async function handleDeleteCategory(c: FinanceCategory) {
+    if (txs.some(t => t.category_id === c.id)) { flash('Esta categoría tiene movimientos: archívala en lugar de borrarla.'); return }
+    const { error } = await deleteCategory(c.id)
+    if (error) { flash('No se pudo borrar la categoría.'); return }
+    setData(d => d && ({ ...d, categories: d.categories.filter(x => x.id !== c.id) }))
+    flash(`Categoría "${c.name}" borrada`)
+  }
+
   async function handleSetBudget(c: FinanceCategory, budget: number | null): Promise<string | null> {
     const { data: saved, error } = await updateCategory(c.id, { monthly_budget: budget })
     if (error || !saved) return 'No se pudo guardar'
@@ -288,8 +317,11 @@ export default function FinancePage() {
 
   const TABS: { id: Tab; label: string; icon: React.ReactNode; count?: number }[] = [
     { id: 'summary',   label: 'Resumen',      icon: <LayoutGrid size={14} /> },
-    { id: 'movements', label: 'Movimientos',  icon: <List size={14} />, count: filtered.length },
+    { id: 'movements', label: 'Movimientos',  icon: <List size={14} />, count: movFiltered.length },
     { id: 'reports',   label: 'Reportes',     icon: <BarChart2 size={14} /> },
+    { id: 'results',   label: 'Resultados',   icon: <Scale size={14} /> },
+    { id: 'history',   label: 'Historial',    icon: <History size={14} /> },
+    { id: 'categories', label: 'Categorías',  icon: <Tags size={14} /> },
     { id: 'bank',      label: 'Bancos',       icon: <Building2 size={14} /> },
     { id: 'budgets',   label: 'Presupuestos', icon: <Wallet size={14} />, count: alerts.filter(a => a.id.startsWith('budget')).length },
     { id: 'settings',  label: 'Ajustes',      icon: <Settings2 size={14} /> },
@@ -389,16 +421,16 @@ export default function FinancePage() {
 
           {(tab === 'movements' || tab === 'reports') && (
             <>
-              <FinanceFiltersBar filters={filters} onChange={setFilters} categories={categories} isMobile={isMobile} baseSymbol={base === 'USD' ? '$' : 'Bs'} />
+              <FinanceFiltersBar key={tab} filters={activeFilters} onChange={setActiveFilters} categories={categories} isMobile={isMobile} baseSymbol={base === 'USD' ? '$' : 'Bs'} />
               <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: '-4px' }}>
                 <span style={{ fontSize: '11px', color: 'var(--muted)', alignSelf: 'center', marginRight: 'auto' }}>
                   Descarga lo que ves con los filtros actuales
                 </span>
-                <Button size="sm" variant="ghost" icon={<FileSpreadsheet size={13} />} disabled={!!exporting || !filtered.length}
+                <Button size="sm" variant="ghost" icon={<FileSpreadsheet size={13} />} disabled={!!exporting || !activeFiltered.length}
                   onClick={() => handleExport('xlsx')} style={{ color: '#00FF88', borderColor: '#00FF8855' }}>
                   {exporting === 'xlsx' ? 'Generando…' : 'Descargar Excel'}
                 </Button>
-                <Button size="sm" variant="ghost" icon={<FileText size={13} />} disabled={!!exporting || !filtered.length}
+                <Button size="sm" variant="ghost" icon={<FileText size={13} />} disabled={!!exporting || !activeFiltered.length}
                   onClick={() => handleExport('pdf')} style={{ color: '#FF3860', borderColor: '#FF386055' }}>
                   {exporting === 'pdf' ? 'Generando…' : 'Descargar PDF'}
                 </Button>
@@ -416,6 +448,17 @@ export default function FinancePage() {
                 { label: 'Hoy', value: `−${fmt(todayT.expense)}`, color: FIN_ACCENT,
                   hint: todayT.income ? `+${fmt(todayT.income)} ingresos` : `${todayT.count} movimientos` },
               ]} />
+              {monthByCur.length > 0 && (
+                <div style={{ display: 'flex', gap: '8px 18px', flexWrap: 'wrap', fontSize: '12px', color: 'var(--muted)', padding: '0 2px' }}>
+                  <span>Este mes por moneda, sin convertir:</span>
+                  {monthByCur.map(c => (
+                    <span key={c.currency} style={{ fontFamily: 'var(--font-mono)' }}>
+                      <span style={{ color: INCOME_COLOR }}>+{fmtCurrency(c.income, c.currency)}</span>{' '}
+                      <span style={{ color: EXPENSE_COLOR }}>−{fmtCurrency(c.expense, c.currency)}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1.2fr)', gap: isMobile ? '10px' : '16px', alignItems: 'start' }}>
                 <ReportPanel title="Alertas y consejos" icon={<Bell size={14} />} color="var(--amber)" isMobile={isMobile}>
                   <AlertsPanel alerts={alerts} />
@@ -447,8 +490,11 @@ export default function FinancePage() {
 
           {tab === 'movements' && (
             <section style={cardStyle(isMobile)}>
-              {filtered.length > 0 && (() => {
-                const t = totals(filtered, valueOf)
+              <div style={{ fontSize: '12px', color: 'var(--muted)', marginBottom: '8px' }}>
+                Período: <strong style={{ color: 'var(--text)' }}>{exportLabels(movFilters).periodLabel}</strong>
+              </div>
+              {movFiltered.length > 0 && (() => {
+                const t = totals(movFiltered, valueOf)
                 return (
                   <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '12px', fontFamily: 'var(--font-mono)', marginBottom: '14px' }}>
                     <span style={{ color: INCOME_COLOR }}>+{fmt(t.income)}</span>
@@ -458,11 +504,36 @@ export default function FinancePage() {
                   </div>
                 )
               })()}
-              <TransactionList txs={filtered} categories={categories} banks={data.banks} valueOf={valueOf} base={base} isMobile={isMobile}
+              {movFiltered.length === 0 && txs.length > 0 ? (
+                <div style={{ textAlign: 'center', padding: '2rem 1rem', color: 'var(--muted)', fontSize: '13px', border: '1px dashed var(--border)', borderRadius: 'var(--radius-md)' }}>
+                  No hay movimientos en este período o con estos filtros, pero tienes {txs.length} en total.
+                  <div style={{ marginTop: '10px' }}>
+                    <Button size="sm" onClick={() => setMovFilters(allTimeFilters())} style={{ background: FIN_ACCENT, color: '#0A0E1A' }}>Ver todos</Button>
+                  </div>
+                </div>
+              ) : (
+              <TransactionList txs={movFiltered} categories={categories} banks={data.banks} valueOf={valueOf} base={base} isMobile={isMobile}
                 onEdit={t => setModal({ kind: t.kind, tx: t })}
                 onDuplicate={t => setModal({ kind: t.kind, copyOf: t })}
                 onDelete={handleDelete} />
+              )}
             </section>
+          )}
+
+          {tab === 'results' && (
+            <ResultsTab txs={txs} categories={categories} isMobile={isMobile} onNotice={flash} />
+          )}
+
+          {tab === 'history' && (
+            <HistoryTab txs={txs} categories={categories} banks={data.banks} valueOf={valueOf} base={base} isMobile={isMobile}
+              onEdit={t => setModal({ kind: t.kind, tx: t })}
+              onDuplicate={t => setModal({ kind: t.kind, copyOf: t })}
+              onDelete={handleDelete} />
+          )}
+
+          {tab === 'categories' && (
+            <CategoriesTab categories={categories} txs={txs} isMobile={isMobile}
+              onSaveCategory={handleSaveCategory} onArchive={handleArchive} onDelete={handleDeleteCategory} />
           )}
 
           {tab === 'reports' && (
@@ -474,7 +545,7 @@ export default function FinancePage() {
               settings={data.settings} isMobile={isMobile} missingV2={data.missingV2}
               onSaveBank={handleSaveBank} onArchiveBank={handleArchiveBank}
               onAddAdjustment={handleAddAdjustment} onDeleteAdjustment={handleDeleteAdjustment}
-              onLinkTransactions={handleLinkTransactions} />
+              onLinkTransactions={handleLinkTransactions} onUnlinkTransactions={handleUnlinkTransactions} />
           )}
 
           {tab === 'budgets' && (

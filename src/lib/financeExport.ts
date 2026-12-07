@@ -1,6 +1,6 @@
 // Exportación de reportes de Finanzas a Excel (.xlsx) y PDF con la plantilla
 // de KronoMeta. Las librerías se cargan solo al exportar.
-import type { BankAccount, BankAdjustment, BaseCurrency, FinanceCategory, FinanceTransaction, RatesPayload } from '@/types/finance'
+import type { BankAccount, BankAdjustment, BaseCurrency, FinanceCategory, FinanceTransaction, RatesPayload, StatementData } from '@/types/finance'
 import {
   RATE_LABELS, ValueOf, bankSummary, byCategory, flowSeries, fmtCurrency, fmtRate, methodLabel, totals,
 } from '@/lib/finance'
@@ -336,4 +336,101 @@ export async function exportPdf(input: ExportInput) {
   }
 
   doc.save(`kronometa-finanzas-${fileStamp()}.pdf`)
+}
+
+// ── Estado de resultados ────────────────────────────────────────────────────
+
+type Statement = StatementData
+
+function statementRows(s: Statement, compare: boolean) {
+  const v = (cur: number, prev: number) => (prev ? `${cur - prev >= 0 ? '+' : ''}${Math.round(((cur - prev) / Math.abs(prev)) * 100)}%` : '—')
+  const out: { label: string; cur: number; prev: number; varr: string; kind: 'head' | 'line' | 'total' | 'net' }[] = []
+  out.push({ label: 'INGRESOS', cur: 0, prev: 0, varr: '', kind: 'head' })
+  for (const r of s.income) out.push({ label: `   ${r.name}`, cur: r.cur, prev: r.prev, varr: v(r.cur, r.prev), kind: 'line' })
+  out.push({ label: 'Total ingresos', cur: s.totals.income, prev: s.totals.prevIncome, varr: v(s.totals.income, s.totals.prevIncome), kind: 'total' })
+  out.push({ label: 'GASTOS', cur: 0, prev: 0, varr: '', kind: 'head' })
+  for (const r of s.expense) out.push({ label: `   ${r.name}`, cur: r.cur, prev: r.prev, varr: v(r.cur, r.prev), kind: 'line' })
+  out.push({ label: 'Total gastos', cur: s.totals.expense, prev: s.totals.prevExpense, varr: v(s.totals.expense, s.totals.prevExpense), kind: 'total' })
+  out.push({ label: `RESULTADO NETO (${s.totals.net >= 0 ? 'ganancia' : 'pérdida'})`, cur: s.totals.net, prev: s.totals.prevNet, varr: v(s.totals.net, s.totals.prevNet), kind: 'net' })
+  return compare ? out : out.map(r => ({ ...r, prev: 0, varr: '' }))
+}
+
+const marginOf = (s: Statement) => (s.totals.income > 0 ? `${Math.round((s.totals.net / s.totals.income) * 100)}%` : '—')
+
+export async function exportStatementExcel(s: Statement, compare: boolean) {
+  const ExcelJS = (await import('exceljs')).default
+  const wb = new ExcelJS.Workbook()
+  wb.creator = 'KronoMeta'
+  wb.created = new Date()
+  const ws = wb.addWorksheet('Estado de resultados')
+  const money = s.currency === 'USD' ? '"$"#,##0.00' : '"Bs." #,##0.00'
+  const cols = compare ? 4 : 2
+  ws.columns = compare ? [{ width: 42 }, { width: 20 }, { width: 20 }, { width: 10 }] : [{ width: 42 }, { width: 20 }]
+  ws.mergeCells(1, 1, 1, cols)
+  ws.getCell(1, 1).value = `KRONOMETA · ESTADO DE RESULTADOS`
+  ws.getCell(1, 1).font = { bold: true, size: 16, color: { argb: `FF${C.accent}` } }
+  ws.mergeCells(2, 1, 2, cols)
+  ws.getCell(2, 1).value = `${s.periodLabel} · Montos en ${s.currency === 'USD' ? 'dólares' : 'bolívares'} a tasa congelada · Generado el ${new Date().toLocaleString('es-VE')}`
+  ws.getCell(2, 1).font = { size: 10, color: { argb: `FF${C.muted}` } }
+  const head = ws.getRow(4)
+  const labels = compare ? ['Concepto', s.periodLabel, s.prevLabel, 'Var.'] : ['Concepto', s.periodLabel]
+  labels.forEach((l, i) => { const c = head.getCell(i + 1); c.value = l; c.font = { bold: true }; c.alignment = { horizontal: i ? 'right' : 'left' } })
+  let r = 5
+  for (const row of statementRows(s, compare)) {
+    const x = ws.getRow(r++)
+    x.getCell(1).value = row.label
+    if (row.kind !== 'head') {
+      x.getCell(2).value = row.cur; x.getCell(2).numFmt = money
+      if (compare) { x.getCell(3).value = row.prev; x.getCell(3).numFmt = money; x.getCell(4).value = row.varr; x.getCell(4).alignment = { horizontal: 'right' } }
+    }
+    if (row.kind !== 'line') x.font = { bold: true }
+    if (row.kind === 'net') x.font = { bold: true, color: { argb: s.totals.net >= 0 ? 'FF00A85A' : 'FFD61F45' } }
+  }
+  ws.getRow(r).getCell(1).value = `Margen (neto ÷ ingresos): ${marginOf(s)}`
+  ws.getRow(r + 2).getCell(1).value = 'Los ajustes manuales de cuenta no cuentan como ingreso ni gasto.'
+  ws.getRow(r + 2).getCell(1).font = { size: 9, color: { argb: `FF${C.muted}` } }
+  const buf = await wb.xlsx.writeBuffer()
+  download(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `kronometa-estado-resultados-${fileStamp()}.xlsx`)
+}
+
+export async function exportStatementPdf(s: Statement, compare: boolean) {
+  const { jsPDF } = await import('jspdf')
+  const autoTable = (await import('jspdf-autotable')).default
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' })
+  const W = doc.internal.pageSize.getWidth()
+  const M = 36
+  const f = (v: number) => clean(fmtCurrency(v, s.currency))
+  doc.setFillColor(...rgb(C.bg)); doc.rect(0, 0, W, 80, 'F')
+  doc.setFillColor(...rgb(C.accent)); doc.rect(0, 80, W, 3, 'F')
+  doc.setTextColor(...rgb(C.accent)); doc.setFont('helvetica', 'bold'); doc.setFontSize(20)
+  doc.text('KRONOMETA', M, 36)
+  doc.setTextColor(...rgb(C.text)); doc.setFontSize(12); doc.text('Estado de resultados', M, 56)
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...rgb(C.muted))
+  doc.text(clean(`${s.periodLabel} · Montos en ${s.currency === 'USD' ? 'dólares' : 'bolívares'} a tasa congelada`), M, 72)
+  doc.text(`Generado: ${new Date().toLocaleString('es-VE')}`, W - M, 36, { align: 'right' })
+  const rows = statementRows(s, compare)
+  autoTable(doc, {
+    startY: 100, margin: { left: M, right: M }, theme: 'plain',
+    head: [compare ? ['Concepto', s.periodLabel, s.prevLabel, 'Var.'] : ['Concepto', s.periodLabel]],
+    body: rows.map(r => {
+      const base = [clean(r.label), r.kind === 'head' ? '' : f(r.cur)]
+      return compare ? [...base, r.kind === 'head' ? '' : f(r.prev), r.varr] : base
+    }),
+    headStyles: { fontStyle: 'bold', textColor: rgb('333333'), lineWidth: { bottom: 1 }, lineColor: rgb('999999') },
+    styles: { fontSize: 10, cellPadding: 5 },
+    columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right' } },
+    didParseCell: h => {
+      if (h.section !== 'body') return
+      const r = rows[h.row.index]
+      if (r.kind !== 'line') h.cell.styles.fontStyle = 'bold'
+      if (r.kind === 'head') h.cell.styles.textColor = rgb('00A88A')
+      if (r.kind === 'net') h.cell.styles.textColor = s.totals.net >= 0 ? rgb('00A85A') : rgb('D61F45')
+    },
+  })
+  const y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY
+  doc.setFontSize(10); doc.setTextColor(...rgb('333333'))
+  doc.text(`Margen (neto / ingresos): ${marginOf(s)}`, M, y + 22)
+  doc.setFontSize(8); doc.setTextColor(...rgb(C.muted))
+  doc.text('Los ajustes manuales de cuenta no cuentan como ingreso ni gasto.', M, y + 38)
+  doc.save(`kronometa-estado-resultados-${fileStamp()}.pdf`)
 }

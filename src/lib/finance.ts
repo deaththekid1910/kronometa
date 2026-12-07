@@ -285,6 +285,10 @@ export async function createCategory(userId: string, c: CategoryInput) {
   return createClient().from('finance_categories').insert({ ...c, user_id: userId }).select().single()
 }
 
+export async function deleteCategory(id: string) {
+  return createClient().from('finance_categories').delete().eq('id', id)
+}
+
 export async function updateCategory(id: string, patch: Partial<FinanceCategory>) {
   return createClient().from('finance_categories').update(patch).eq('id', id).select().single()
 }
@@ -337,7 +341,7 @@ export const txInAccount = (t: FinanceTransaction, acc: BankAccount) => {
   return t.currency === 'USD' || t.currency === 'USDT' || t.currency === 'USDC' ? t.amount : t.amount_usd
 }
 
-export async function linkTransactions(ids: string[], accountId: string) {
+export async function linkTransactions(ids: string[], accountId: string | null) {
   return createClient().from('finance_transactions').update({ bank_account_id: accountId }).in('id', ids)
 }
 
@@ -421,8 +425,9 @@ export function applyFilters(txs: FinanceTransaction[], f: FinanceFilters, value
   const max = f.max ? parseFloat(f.max.replace(',', '.')) : NaN
   return txs.filter(t => {
     if (f.kind !== 'all' && t.kind !== f.kind) return false
-    if (f.from && t.date < f.from) return false
-    if (f.to && t.date > f.to) return false
+    const day = t.date.slice(0, 10)
+    if (f.from && day < f.from) return false
+    if (f.to && day > f.to) return false
     if (f.currency !== 'all' && t.currency !== f.currency) return false
     if (f.method !== 'all' && t.payment_method !== f.method) return false
     if (f.categories.length) {
@@ -592,4 +597,53 @@ export function financeAlerts(txs: FinanceTransaction[], cats: FinanceCategory[]
   if (prev.length === 0 && cur.length === 0) return []
   const order = { danger: 0, warning: 1, success: 2, info: 3 }
   return alerts.sort((a, b) => order[a.level] - order[b.level])
+}
+
+// ── Totales sin convertir ───────────────────────────────────────────────────
+
+export interface CurrencyTotals { currency: Currency; income: number; expense: number; balance: number; count: number }
+
+// Totales en la moneda original de cada movimiento: los Bs quedan en Bs y los $ en $
+export function totalsByCurrency(txs: FinanceTransaction[]): CurrencyTotals[] {
+  const map = new Map<Currency, CurrencyTotals>()
+  for (const t of txs) {
+    const cur = map.get(t.currency) ?? { currency: t.currency, income: 0, expense: 0, balance: 0, count: 0 }
+    if (t.kind === 'income') cur.income += t.amount
+    else cur.expense += t.amount
+    cur.count += 1
+    map.set(t.currency, cur)
+  }
+  const order = CURRENCY_LIST.map(c => c.id)
+  return [...map.values()]
+    .sort((a, b) => order.indexOf(a.currency) - order.indexOf(b.currency))
+    .map(c => ({ ...c, income: round2(c.income), expense: round2(c.expense), balance: round2(c.income - c.expense) }))
+}
+
+// Totales de una categoría en Bs y en $, cada uno con el monto congelado del movimiento
+export interface CategoryLine { id: string; name: string; icon: string; color: string; ves: number; usd: number; count: number }
+
+export function categoryLines(txs: FinanceTransaction[], kind: TxKind, cats: FinanceCategory[]): CategoryLine[] {
+  const map = new Map<string, CategoryLine>()
+  const catMap = new Map(cats.map(c => [c.id, c]))
+  for (const t of txs) {
+    if (t.kind !== kind) continue
+    const c = t.category_id ? catMap.get(t.category_id) : undefined
+    const id = c?.id ?? 'none'
+    const cur = map.get(id) ?? { id, name: c?.name ?? 'Sin categoría', icon: c?.icon ?? '❔', color: c?.color ?? '#64748B', ves: 0, usd: 0, count: 0 }
+    cur.ves += t.amount_ves
+    cur.usd += t.amount_usd
+    cur.count += 1
+    map.set(id, cur)
+  }
+  return [...map.values()]
+    .map(c => ({ ...c, ves: round2(c.ves), usd: round2(c.usd) }))
+    .sort((a, b) => b.usd - a.usd || b.ves - a.ves)
+}
+
+export const sumLines = (lines: CategoryLine[]) =>
+  ({ ves: round2(lines.reduce((a, l) => a + l.ves, 0)), usd: round2(lines.reduce((a, l) => a + l.usd, 0)), count: lines.reduce((a, l) => a + l.count, 0) })
+
+export const inRange = (t: FinanceTransaction, from: string, to: string) => {
+  const d = t.date.slice(0, 10)
+  return (!from || d >= from) && (!to || d <= to)
 }
